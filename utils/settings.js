@@ -1,16 +1,20 @@
 import { LocalStorage } from '@zos/storage'
 
-const STORAGE_KEY = 'siddur_settings_v1'
+const STORAGE_KEY = 'siddur_settings_v2'
 
 export const DEFAULT_SETTINGS = {
+  nusach: 'ashkenaz', // 'ashkenaz' | 'sfard' | 'edot_hamizrach'
+  city: 'jerusalem', // city id from utils/zmanim.js | 'gps'
+  gpsLat: null,
+  gpsLon: null,
   niqqud: true,
   font: 'david', // 'david' | 'system'
   textSize: 34, // 28 | 34 | 40
   nameMode: 'full', // 'full' | 'yy' | 'hey'
-  override: 'auto', // 'auto' | 'weekday' | 'rosh_chodesh' | 'chanukah' | 'purim' | 'shabbat'
+  override: 'auto', // 'auto' | 'weekday' | 'rosh_chodesh' | 'chanukah' | 'purim' | 'fast_day' | 'shabbat'
   rtlMode: 'native', // 'native' | 'visual'
   keepAwake: true,
-  lastSection: 1
+  bookmark: null // { prayerId, nusach, scrollY, title, sectionTitle, dateKey }
 }
 
 let storageInstance = null
@@ -56,4 +60,12 @@ export function updateSetting(key, value) {
   const current = loadSettings()
   current[key] = value
   return saveSettings(current)
+}
+
+export function saveBookmark(bookmark) {
+  return updateSetting('bookmark', bookmark || null)
+}
+
+export function clearBookmark() {
+  return updateSetting('bookmark', null)
 }

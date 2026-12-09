@@ -1,23 +1,44 @@
 // Pure synchronous ES6 text formatting utilities for Zepp OS Siddur
 // Handles niqqud toggle, Divine Name display modes, seasonal tokens, and optional visual RTL fallback.
 
+const COMBINING_RE = /[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]/g
+
+function isHebrewCombining(code) {
+  return (
+    (code >= 0x0591 && code <= 0x05bd) ||
+    code === 0x05bf ||
+    code === 0x05c1 ||
+    code === 0x05c2 ||
+    code === 0x05c4 ||
+    code === 0x05c5 ||
+    code === 0x05c7
+  )
+}
+
 export function stripNiqqud(str) {
   if (!str) return ''
-  return str.replace(/[\u0591-\u05C7]/g, '')
+  return str.replace(COMBINING_RE, '')
 }
 
 export function formatDivineName(str, mode) {
   if (!str) return ''
   if (!mode || mode === 'full') return str
 
-  const tetraRe = /י[\u0591-\u05C7]*ה[\u0591-\u05C7]*ו[\u0591-\u05C7]*ה[\u0591-\u05C7]*/g
+  const tetraRe =
+    /י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ו[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*/g
+  const yyRe =
+    /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(?=$|[\s.,:;!?)\]}"'״׳־])/g
 
   if (mode === 'yy') {
-    return str.replace(tetraRe, 'יְיָ')
+    let out = str.replace(tetraRe, 'יְיָ')
+    out = out.replace(yyRe, '$1יְיָ')
+    return out
   }
 
   if (mode === 'hey') {
-    return str.replace(tetraRe, 'ה׳')
+    let out = str.replace(tetraRe, 'ה׳')
+    out = out.replace(yyRe, '$1ה׳')
+    return out
   }
 
   return str
@@ -27,7 +48,7 @@ function splitGraphemes(str) {
   const clusters = []
   for (let i = 0; i < str.length; i++) {
     const code = str.charCodeAt(i)
-    if (code >= 0x0591 && code <= 0x05c7 && clusters.length > 0) {
+    if (isHebrewCombining(code) && clusters.length > 0) {
       clusters[clusters.length - 1] += str[i]
     } else {
       clusters.push(str[i])
@@ -103,15 +124,35 @@ export function reverseHebrewVisual(str, maxCharsPerLine) {
   return visualLines.join('\n')
 }
 
+function formatOmerCount(omerDay) {
+  const n = Number(omerDay) || 0
+  if (n <= 0) return ''
+  const weeks = Math.floor(n / 7)
+  const rem = n % 7
+  const base =
+    n === 1
+      ? 'הַיּוֹם יוֹם אֶחָד לָעֹמֶר'
+      : n <= 10
+        ? 'הַיּוֹם ' + n + ' יָמִים לָעֹמֶר'
+        : 'הַיּוֹם ' + n + ' יוֹם לָעֹמֶר'
+  if (weeks === 0) return base
+  const wPart = weeks === 1 ? 'שָׁבוּעַ אֶחָד' : weeks + ' שָׁבוּעוֹת'
+  const dPart =
+    rem === 0 ? '' : rem === 1 ? ' וְיוֹם אֶחָד' : ' וְ' + rem + ' יָמִים'
+  return base + ' שֶׁהֵם ' + wPart + dPart
+}
+
 export function formatBlockText(rawText, settings, context) {
   if (!rawText) return ''
   let out = rawText
 
   const dayPhrase = (context && context.yaaleVeyavoPhrase) || 'רֹאשׁ הַחֹדֶשׁ הַזֶּה'
   const migdolWord = context && context.useMigdol ? 'מִגְדּוֹל' : 'מַגְדִּיל'
+  const omerPhrase = formatOmerCount(context && context.omerDay)
 
   out = out.replace(/\{DAY_PHRASE\}/g, dayPhrase)
   out = out.replace(/\{MIGDOL\}/g, migdolWord)
+  out = out.replace(/\{OMER_COUNT\}/g, omerPhrase)
 
   const nameMode = settings && settings.nameMode ? settings.nameMode : 'full'
   out = formatDivineName(out, nameMode)
@@ -131,7 +172,7 @@ export function formatBlockText(rawText, settings, context) {
 
 function getDavidLibreCharEm(ch) {
   const code = ch.charCodeAt(0)
-  if (code >= 0x0591 && code <= 0x05c7) return 0
+  if (isHebrewCombining(code)) return 0
   if (ch === ' ') return 0.205
   if (
     ch === 'ג' ||
@@ -175,6 +216,7 @@ function getDavidLibreCharEm(ch) {
   if (ch === '׳') return 0.251
   if (ch === '•') return 0.319
   if (
+    ch === '־' ||
     ch === ':' ||
     ch === ',' ||
     ch === '.' ||
@@ -244,4 +286,53 @@ export function estimateDavidLibreRows(text, textSize, maxWidth) {
   }
 
   return Math.max(1, totalRows)
+}
+
+export function decodeUtf8(arrayBuffer, byteLen) {
+  if (!arrayBuffer) return ''
+  const bytes = new Uint8Array(arrayBuffer)
+  const len =
+    typeof byteLen === 'number' && byteLen >= 0 && byteLen < bytes.length
+      ? byteLen
+      : bytes.length
+  const chunks = []
+  let out = ''
+  let i = 0
+  if (len >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    i = 3
+  }
+  while (i < len) {
+    const b1 = bytes[i++]
+    if (b1 < 0x80) {
+      out += String.fromCharCode(b1)
+    } else if ((b1 & 0xe0) === 0xc0 && i < len) {
+      const b2 = bytes[i++]
+      out += String.fromCharCode(((b1 & 0x1f) << 6) | (b2 & 0x3f))
+    } else if ((b1 & 0xf0) === 0xe0 && i + 1 < len) {
+      const b2 = bytes[i++]
+      const b3 = bytes[i++]
+      out += String.fromCharCode(
+        ((b1 & 0x0f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f)
+      )
+    } else if ((b1 & 0xf8) === 0xf0 && i + 2 < len) {
+      const b2 = bytes[i++]
+      const b3 = bytes[i++]
+      const b4 = bytes[i++]
+      let cp =
+        ((b1 & 0x07) << 18) |
+        ((b2 & 0x3f) << 12) |
+        ((b3 & 0x3f) << 6) |
+        (b4 & 0x3f)
+      cp -= 0x10000
+      out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff))
+    } else {
+      out += '\uFFFD'
+    }
+    if (out.length >= 2048) {
+      chunks.push(out)
+      out = ''
+    }
+  }
+  if (out) chunks.push(out)
+  return chunks.join('')
 }

@@ -2,6 +2,8 @@ import { createWidget, widget, align, text_style, prop } from '@zos/ui'
 import { setScrollMode, SCROLL_MODE_FREE } from '@zos/page'
 import { replace, back } from '@zos/router'
 import { px } from '@zos/utils'
+import { CITIES, getCityCoords } from '../utils/zmanim'
+import { NUSACH_LIST, NUSACH_LABELS } from '../utils/prayer-loader'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings, updateSetting } from '../utils/settings'
 
@@ -15,7 +17,16 @@ const COLOR_BTN_PRESS = 0x383838
 
 const TEXT_SIZES = [28, 34, 40]
 const NAME_MODES = ['full', 'yy', 'hey']
-const OVERRIDES = ['auto', 'weekday', 'rosh_chodesh', 'chanukah', 'purim', 'shabbat']
+const OVERRIDES = [
+  'auto',
+  'weekday',
+  'rosh_chodesh',
+  'chanukah',
+  'purim',
+  'fast_day',
+  'shabbat'
+]
+const PRESET_CITIES = CITIES.filter((c) => c.id !== 'gps')
 
 function parseParams(raw) {
   if (!raw) return {}
@@ -46,6 +57,7 @@ function getOverrideLabel(mode) {
     rosh_chodesh: 'ר״ח',
     chanukah: 'חנוכה',
     purim: 'פורים',
+    fast_day: 'תענית',
     shabbat: 'שבת'
   }
   return map[mode] || 'אוטומטי'
@@ -60,8 +72,16 @@ function getNameModeLabel(mode) {
 Page({
   onInit(params) {
     const parsed = parseParams(params)
+    this.returnPrayer =
+      typeof parsed.returnPrayer === 'string' && parsed.returnPrayer
+        ? parsed.returnPrayer
+        : null
     this.returnSection =
       typeof parsed.returnSection === 'number' ? parsed.returnSection : null
+    this.returnScrollY =
+      typeof parsed.returnScrollY === 'number' && parsed.returnScrollY > 0
+        ? parsed.returnScrollY
+        : 0
   },
 
   build() {
@@ -99,7 +119,7 @@ Page({
         normal_color: COLOR_BTN,
         press_color: COLOR_BTN_PRESS,
         color: COLOR_TEXT,
-        text_size: px(26),
+        text_size: px(25),
         text: uiLabel(getLabel(settings), settings, 26),
         click_func: () => {
           settings = onToggle(settings)
@@ -118,51 +138,67 @@ Page({
       return btn
     }
 
-    // 1. Niqqud
+    // 1. Nusach
+    addToggleButton(
+      (s) => `נוסח: ${NUSACH_LABELS[s.nusach] || 'אשכנז'}`,
+      (s) => updateSetting('nusach', cycleArray(NUSACH_LIST, s.nusach))
+    )
+
+    // 2. City for Zmanim
+    addToggleButton(
+      (s) => `עיר: ${getCityCoords(s).name}`,
+      (s) => {
+        const ids = PRESET_CITIES.map((c) => c.id)
+        const nextId = cycleArray(ids, s.city === 'gps' ? ids[0] : s.city)
+        return updateSetting('city', nextId)
+      }
+    )
+
+    // 3. Niqqud
     addToggleButton(
       (s) => `ניקוד: ${s.niqqud ? 'פעיל' : 'כבוי'}`,
       (s) => updateSetting('niqqud', !s.niqqud)
     )
 
-    // 2. Font
+    // 4. Font
     addToggleButton(
       (s) => `גופן: ${s.font === 'david' ? 'David Libre' : 'מערכת'}`,
       (s) => updateSetting('font', s.font === 'david' ? 'system' : 'david')
     )
 
-    // 3. Text size
+    // 5. Text size
     addToggleButton(
       (s) => `גודל כתב: ${s.textSize}`,
       (s) => updateSetting('textSize', cycleArray(TEXT_SIZES, s.textSize))
     )
 
-    // 4. Divine Name mode
+    // 6. Divine Name mode
     addToggleButton(
       (s) => `שם ה׳: ${getNameModeLabel(s.nameMode)}`,
       (s) => updateSetting('nameMode', cycleArray(NAME_MODES, s.nameMode))
     )
 
-    // 5. Additions override
+    // 7. Additions override
     addToggleButton(
       (s) => `הוספות: ${getOverrideLabel(s.override)}`,
       (s) => updateSetting('override', cycleArray(OVERRIDES, s.override))
     )
 
-    // 6. RTL diagnostic mode
-    addToggleButton(
-      (s) => `כיוון טקסט: ${s.rtlMode === 'visual' ? 'היפוך' : 'טבעי'}`,
-      (s) => updateSetting('rtlMode', s.rtlMode === 'native' ? 'visual' : 'native')
-    )
-
-    // 7. Keep awake
+    // 8. Keep awake
     addToggleButton(
       (s) => `מסך דלוק: ${s.keepAwake ? 'פעיל' : 'כבוי'}`,
       (s) => updateSetting('keepAwake', !s.keepAwake)
     )
 
+    // 9. RTL mode
+    addToggleButton(
+      (s) => `כיוון טקסט: ${s.rtlMode === 'visual' ? 'היפוך' : 'טבעי'}`,
+      (s) => updateSetting('rtlMode', s.rtlMode === 'native' ? 'visual' : 'native')
+    )
+
     cursorY += 8
 
-    // 8. Back button
+    // Back button
     const backBtnOpts = {
       x: px(72),
       y: px(cursorY),
@@ -175,10 +211,17 @@ Page({
       text_size: px(28),
       text: uiLabel('חזור', settings, 14),
       click_func: () => {
-        if (typeof this.returnSection === 'number') {
+        if (this.returnPrayer) {
+          const params = {
+            prayer: this.returnPrayer,
+            section: typeof this.returnSection === 'number' ? this.returnSection : 0
+          }
+          if (this.returnScrollY > 0) {
+            params.scrollY = this.returnScrollY
+          }
           replace({
             url: 'page/reader',
-            params: JSON.stringify({ section: this.returnSection })
+            params: JSON.stringify(params)
           })
         } else {
           back()

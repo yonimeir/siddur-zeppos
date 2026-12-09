@@ -7,7 +7,7 @@ import {
   getTextLayout
 } from '@zos/ui'
 import { Time } from '@zos/sensor'
-import { setScrollMode, SCROLL_MODE_FREE, scrollTo } from '@zos/page'
+import { setScrollMode, SCROLL_MODE_FREE, scrollTo, getScrollTop } from '@zos/page'
 import { replace, back } from '@zos/router'
 import {
   setPageBrightTime,
@@ -17,15 +17,16 @@ import {
   setWakeUpRelaunch
 } from '@zos/display'
 import { px } from '@zos/utils'
-import { BIRKAT_HAMAZON } from '../data/birkat-hamazon'
-import { getBirkatContext, isBlockActive } from '../utils/hebrew-calendar'
+import { getSiddurContext, isBlockActive } from '../utils/hebrew-calendar'
+import { getCityCoords, getTzOffsetHours, computeZmanim } from '../utils/zmanim'
+import { loadPrayer } from '../utils/prayer-loader'
 import {
   formatBlockText,
   reverseHebrewVisual,
   stripNiqqud,
   estimateDavidLibreRows
 } from '../utils/text-format'
-import { loadSettings, updateSetting } from '../utils/settings'
+import { loadSettings, saveBookmark, clearBookmark } from '../utils/settings'
 
 const COLOR_BG = 0x000000
 const COLOR_TEXT = 0xffffff
@@ -37,18 +38,35 @@ const COLOR_GOLD_PRESS = 0xa6781e
 const COLOR_BTN = 0x222222
 const COLOR_BTN_PRESS = 0x383838
 
-function readWatchDate() {
+function readWatchDateTime() {
   try {
     const t = new Time()
     const rawDay = t.getDay()
+    const hours = t.getHours()
+    const minutes = t.getMinutes()
     return {
       year: t.getFullYear(),
       month: t.getMonth(),
       day: t.getDate(),
-      dayOfWeek: rawDay === 7 ? 0 : rawDay
+      dayOfWeek: rawDay === 7 ? 0 : rawDay,
+      hours,
+      minutes,
+      seconds: t.getSeconds(),
+      utcMs: t.getTime(),
+      nowMinutes: hours * 60 + minutes
     }
   } catch (e) {
-    return { year: 2026, month: 12, day: 9, dayOfWeek: 3 }
+    return {
+      year: 2026,
+      month: 12,
+      day: 9,
+      dayOfWeek: 3,
+      hours: 9,
+      minutes: 0,
+      seconds: 0,
+      utcMs: 0,
+      nowMinutes: 540
+    }
   }
 }
 
@@ -141,19 +159,54 @@ function measureBlockHeight(
 Page({
   onInit(params) {
     const parsed = parseParams(params)
-    const settings = loadSettings()
-    const total = BIRKAT_HAMAZON.sections.length
-    let idx = typeof parsed.section === 'number' ? parsed.section : settings.lastSection
-    if (typeof idx !== 'number' || idx < 0 || idx >= total) {
-      idx = 1
-    }
-    this.targetSection = idx
+    this.prayerId =
+      typeof parsed.prayer === 'string' && parsed.prayer ? parsed.prayer : 'birkat_hamazon'
+    this.targetSection =
+      typeof parsed.section === 'number'
+        ? parsed.section
+        : this.prayerId === 'birkat_hamazon'
+          ? 1
+          : 0
+    this.initialScrollY =
+      typeof parsed.scrollY === 'number' && parsed.scrollY > 0 ? parsed.scrollY : null
     this.scrollTimer = null
-    updateSetting('lastSection', idx)
+    this.saveInterval = null
+    this.skipBookmarkSave = false
+    this.renderedSections = []
+    this.prayerTitle = ''
+    this.dateKey = ''
+    this.activeNusach = 'ashkenaz'
+  },
+
+  persistCurrentScroll() {
+    if (this.skipBookmarkSave || !this.prayerId || !this.dateKey) return
+    try {
+      const rawTop = getScrollTop()
+      if (typeof rawTop !== 'number' || !isFinite(rawTop)) return
+      const scrolledY = Math.round(Math.abs(rawTop))
+      if (scrolledY < 80) return
+
+      let sectionTitle = ''
+      for (let i = 0; i < this.renderedSections.length; i++) {
+        if (this.renderedSections[i].offsetY <= scrolledY + 80) {
+          sectionTitle = this.renderedSections[i].title
+        }
+      }
+
+      saveBookmark({
+        prayerId: this.prayerId,
+        nusach: this.activeNusach,
+        scrollY: scrolledY,
+        title: this.prayerTitle,
+        sectionTitle,
+        dateKey: this.dateKey
+      })
+    } catch (e) {}
   },
 
   build() {
     const settings = loadSettings()
+    this.activeNusach = settings.nusach || 'ashkenaz'
     this.keepAwakeEnabled = Boolean(settings.keepAwake)
 
     if (this.keepAwakeEnabled) {
@@ -167,11 +220,61 @@ Page({
     setScrollMode({ mode: SCROLL_MODE_FREE })
     createWidget(widget.PAGE_SCROLLBAR, {})
 
-    const gDate = readWatchDate()
-    const ctx = getBirkatContext(gDate, settings.override)
-    const sections = BIRKAT_HAMAZON.sections
     const fontProp = settings.font === 'david' ? 'fonts/DavidLibre-Regular.ttf' : undefined
+    const prayer = loadPrayer(this.activeNusach, this.prayerId)
 
+    if (!prayer || !Array.isArray(prayer.sections) || prayer.sections.length === 0) {
+      const errProps = {
+        x: px(60),
+        y: px(160),
+        w: px(360),
+        h: px(80),
+        color: COLOR_GOLD,
+        text_size: px(28),
+        align_h: align.CENTER_H,
+        align_v: align.CENTER_V,
+        text_style: text_style.WRAP,
+        text: uiLabel('לא ניתן לטעון את התפילה', settings, 22)
+      }
+      if (fontProp) errProps.font = fontProp
+      createWidget(widget.TEXT, errProps)
+
+      const backBtnOpts = {
+        x: px(90),
+        y: px(270),
+        w: px(300),
+        h: px(70),
+        radius: px(35),
+        normal_color: COLOR_GOLD_BTN,
+        press_color: COLOR_GOLD_PRESS,
+        color: 0x000000,
+        text_size: px(28),
+        text: uiLabel('חזור', settings, 14),
+        click_func: () => {
+          this.skipBookmarkSave = true
+          back()
+        }
+      }
+      if (fontProp) backBtnOpts.font = fontProp
+      createWidget(widget.BUTTON, backBtnOpts)
+      return
+    }
+
+    const clock = readWatchDateTime()
+    this.dateKey = `${clock.year}-${clock.month}-${clock.day}`
+    this.prayerTitle = prayer.title || ''
+
+    const city = getCityCoords(settings)
+    const tzOffset = getTzOffsetHours(clock, clock)
+    const zmanim = computeZmanim(clock, city.lat, city.lon, tzOffset)
+    const afterShkiah = clock.nowMinutes >= zmanim.sunset
+
+    const ctx = getSiddurContext(clock, settings.override, {
+      afterShkiah,
+      prayerId: this.prayerId
+    })
+
+    const sections = prayer.sections
     const textWidth = 384
     const textX = 46
     const noteTextSize = Math.max(22, settings.textSize - 6)
@@ -181,32 +284,86 @@ Page({
     const bodyLineH = probeFontLineHeight(settings.textSize, fontProp)
     const noteLineH = probeFontLineHeight(noteTextSize, fontProp)
 
-    const startSection = this.targetSection === 0 ? 0 : 1
+    // Top prayer header
+    const pageHeaderProps = {
+      x: px(76),
+      y: px(40),
+      w: px(328),
+      h: px(38),
+      color: COLOR_GOLD,
+      text_size: px(27),
+      align_h: align.CENTER_H,
+      align_v: align.CENTER_V,
+      text_style: text_style.ELLIPSIS,
+      text: uiLabel(prayer.title || '', settings, 24)
+    }
+    if (fontProp) pageHeaderProps.font = fontProp
+    createWidget(widget.TEXT, pageHeaderProps)
+
+    // Quick Sections pill right below title
+    const quickSecOpts = {
+      x: px(130),
+      y: px(82),
+      w: px(220),
+      h: px(42),
+      radius: px(21),
+      normal_color: COLOR_BTN,
+      press_color: COLOR_BTN_PRESS,
+      color: COLOR_GOLD,
+      text_size: px(21),
+      text: uiLabel('קפיצה למקטע', settings, 16),
+      click_func: () => {
+        replace({
+          url: 'page/sections',
+          params: JSON.stringify({
+            prayer: this.prayerId,
+            group: prayer.group || ''
+          })
+        })
+      }
+    }
+    if (fontProp) quickSecOpts.font = fontProp
+    createWidget(widget.BUTTON, quickSecOpts)
+
+    const startSection =
+      this.prayerId === 'birkat_hamazon' && this.targetSection !== 0 ? 1 : 0
     const sectionOffsets = {}
-    let cursorY = 48
+    let cursorY = 136
+    let renderedCount = 0
 
     for (let s = startSection; s < sections.length; s++) {
       const section = sections[s]
+      if (!isBlockActive(section, ctx)) continue
 
-      if (s === startSection) {
+      const activeBlocks = []
+      for (let i = 0; i < section.blocks.length; i++) {
+        if (isBlockActive(section.blocks[i], ctx)) {
+          activeBlocks.push(section.blocks[i])
+        }
+      }
+      if (activeBlocks.length === 0) continue
+
+      if (renderedCount === 0) {
         sectionOffsets[s] = 0
+        this.renderedSections.push({ index: s, title: section.title, offsetY: cursorY })
+
         const titleProps = {
-          x: px(76),
+          x: px(68),
           y: px(cursorY),
-          w: px(328),
-          h: px(38),
+          w: px(344),
+          h: px(34),
           color: COLOR_GOLD,
-          text_size: px(28),
+          text_size: px(24),
           align_h: align.CENTER_H,
           align_v: align.CENTER_V,
           text_style: text_style.ELLIPSIS,
-          text: uiLabel(section.title, settings, 22)
+          text: uiLabel(section.title, settings, 24)
         }
         if (fontProp) titleProps.font = fontProp
         createWidget(widget.TEXT, titleProps)
-        cursorY += 44
+        cursorY += 38
       } else {
-        cursorY += 14
+        cursorY += 12
         createWidget(widget.FILL_RECT, {
           x: px(110),
           y: px(cursorY),
@@ -216,14 +373,15 @@ Page({
         })
         cursorY += 12
         sectionOffsets[s] = cursorY
+        this.renderedSections.push({ index: s, title: section.title, offsetY: cursorY })
 
         const titleProps = {
           x: px(68),
           y: px(cursorY),
           w: px(344),
-          h: px(36),
+          h: px(34),
           color: COLOR_GOLD,
-          text_size: px(26),
+          text_size: px(24),
           align_h: align.CENTER_H,
           align_v: align.CENTER_V,
           text_style: text_style.ELLIPSIS,
@@ -231,15 +389,9 @@ Page({
         }
         if (fontProp) titleProps.font = fontProp
         createWidget(widget.TEXT, titleProps)
-        cursorY += 42
+        cursorY += 38
       }
-
-      const activeBlocks = []
-      for (let i = 0; i < section.blocks.length; i++) {
-        if (isBlockActive(section.blocks[i], ctx)) {
-          activeBlocks.push(section.blocks[i])
-        }
-      }
+      renderedCount += 1
 
       for (let i = 0; i < activeBlocks.length; i++) {
         const block = activeBlocks[i]
@@ -256,7 +408,7 @@ Page({
             align_h: align.RIGHT,
             align_v: align.CENTER_V,
             text_style: text_style.ELLIPSIS,
-            text: uiLabel('★ ' + block.label, settings, 26)
+            text: uiLabel('• ' + block.label, settings, 28)
           }
           if (fontProp) labelProps.font = fontProp
           createWidget(widget.TEXT, labelProps)
@@ -314,26 +466,80 @@ Page({
 
     cursorY += 14
 
-    // Primary completion button at the end of Birkat HaMazon
-    const finishBtnProps = {
-      x: px(72),
-      y: px(cursorY),
-      w: px(336),
-      h: px(72),
-      radius: px(36),
-      normal_color: COLOR_GOLD_BTN,
-      press_color: COLOR_GOLD_PRESS,
-      color: 0x000000,
-      text_size: px(28),
-      text: uiLabel('סיום', settings, 14),
-      click_func: () => {
-        back()
-      }
-    }
-    if (fontProp) finishBtnProps.font = fontProp
-    createWidget(widget.BUTTON, finishBtnProps)
+    // Determine bottom continuation action (next chapter / Hallel / Musaf / Finish)
+    let nextPrayerId = prayer.nextPrayer || null
+    let nextButtonLabel = prayer.nextLabel ? `המשך: ${prayer.nextLabel}` : ''
 
-    cursorY += 86
+    if (this.prayerId === 'shacharit_4') {
+      if (ctx.hallel_any) {
+        nextPrayerId = 'hallel'
+        nextButtonLabel = ctx.hallel_full ? 'המשך: הלל שלם' : 'המשך: חצי הלל'
+      } else if (ctx.musaf_rc) {
+        nextPrayerId = 'musaf_rc'
+        nextButtonLabel = 'המשך: מוסף ר״ח'
+      } else {
+        nextPrayerId = 'shacharit_5'
+        nextButtonLabel = 'המשך: תחנון וסיום'
+      }
+    } else if (this.prayerId === 'hallel') {
+      if (ctx.musaf_rc) {
+        nextPrayerId = 'musaf_rc'
+        nextButtonLabel = 'המשך: מוסף ר״ח'
+      } else {
+        nextPrayerId = 'shacharit_5'
+        nextButtonLabel = 'המשך: סיום שחרית'
+      }
+    } else if (this.prayerId === 'musaf_rc') {
+      nextPrayerId = 'shacharit_5'
+      nextButtonLabel = 'המשך: סיום שחרית'
+    }
+
+    if (nextPrayerId && nextButtonLabel) {
+      const nextBtnProps = {
+        x: px(56),
+        y: px(cursorY),
+        w: px(368),
+        h: px(72),
+        radius: px(36),
+        normal_color: COLOR_GOLD_BTN,
+        press_color: COLOR_GOLD_PRESS,
+        color: 0x000000,
+        text_size: px(26),
+        text: uiLabel(nextButtonLabel, settings, 22),
+        click_func: () => {
+          this.skipBookmarkSave = true
+          clearBookmark()
+          replace({
+            url: 'page/reader',
+            params: JSON.stringify({ prayer: nextPrayerId })
+          })
+        }
+      }
+      if (fontProp) nextBtnProps.font = fontProp
+      createWidget(widget.BUTTON, nextBtnProps)
+      cursorY += 86
+    } else {
+      const finishBtnProps = {
+        x: px(72),
+        y: px(cursorY),
+        w: px(336),
+        h: px(72),
+        radius: px(36),
+        normal_color: COLOR_GOLD_BTN,
+        press_color: COLOR_GOLD_PRESS,
+        color: 0x000000,
+        text_size: px(28),
+        text: uiLabel('סיום', settings, 14),
+        click_func: () => {
+          this.skipBookmarkSave = true
+          clearBookmark()
+          back()
+        }
+      }
+      if (fontProp) finishBtnProps.font = fontProp
+      createWidget(widget.BUTTON, finishBtnProps)
+      cursorY += 86
+    }
 
     // Utility row: Sections & Settings
     const sectionsBtnProps = {
@@ -350,7 +556,10 @@ Page({
       click_func: () => {
         replace({
           url: 'page/sections',
-          params: JSON.stringify({ returnSection: startSection })
+          params: JSON.stringify({
+            prayer: this.prayerId,
+            group: prayer.group || ''
+          })
         })
       }
     }
@@ -369,9 +578,17 @@ Page({
       text_size: px(24),
       text: uiLabel('הגדרות', settings, 14),
       click_func: () => {
+        let curY = 0
+        try {
+          curY = Math.round(Math.abs(getScrollTop() || 0))
+        } catch (e) {}
         replace({
           url: 'page/settings',
-          params: JSON.stringify({ returnSection: startSection })
+          params: JSON.stringify({
+            returnPrayer: this.prayerId,
+            returnSection: this.targetSection,
+            returnScrollY: curY
+          })
         })
       }
     }
@@ -380,7 +597,7 @@ Page({
 
     cursorY += 60
 
-    // Bottom circular bezel spacer (100px) so bottom buttons scroll up comfortably
+    // Bottom circular bezel spacer
     createWidget(widget.FILL_RECT, {
       x: px(200),
       y: px(cursorY),
@@ -389,23 +606,43 @@ Page({
       color: COLOR_BG
     })
 
-    if (
+    // Restore saved bookmark scrollY or jump to requested section
+    let jumpY = 0
+    if (typeof this.initialScrollY === 'number' && this.initialScrollY > 0) {
+      jumpY = this.initialScrollY
+    } else if (
       this.targetSection > startSection &&
       typeof sectionOffsets[this.targetSection] === 'number'
     ) {
-      const targetY = Math.max(0, sectionOffsets[this.targetSection] - 42)
+      jumpY = Math.max(0, sectionOffsets[this.targetSection] - 42)
+    }
+
+    if (jumpY > 0) {
+      const targetPx = -Math.abs(px(jumpY))
       try {
-        scrollTo({ y: -px(targetY) })
+        scrollTo({ y: targetPx })
       } catch (e) {}
       this.scrollTimer = setTimeout(() => {
         try {
-          scrollTo({ y: -px(targetY) })
+          scrollTo({ y: targetPx })
         } catch (e) {}
       }, 60)
     }
+
+    // Periodically persist scroll depth as an automatic bookmark
+    this.saveInterval = setInterval(() => {
+      this.persistCurrentScroll()
+    }, 4000)
   },
 
   onDestroy() {
+    this.persistCurrentScroll()
+    if (this.saveInterval) {
+      try {
+        clearInterval(this.saveInterval)
+      } catch (e) {}
+      this.saveInterval = null
+    }
     if (this.scrollTimer) {
       try {
         clearTimeout(this.scrollTimer)

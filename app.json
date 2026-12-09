@@ -5,15 +5,16 @@
     "appName": "סידור",
     "appType": "app",
     "version": {
-      "code": 1,
-      "name": "0.1.0"
+      "code": 2,
+      "name": "1.0.0"
     },
     "icon": "icon.png",
     "vender": "SiddurWatch",
-    "description": "סידור לשעון - ברכת המזון נוסח אשכנז"
+    "description": "סידור מלא לשעון - אשכנז, ספרד ועדות המזרח"
   },
   "permissions": [
-    "device:os.local_storage"
+    "device:os.local_storage",
+    "device:os.geolocation"
   ],
   "runtime": {
     "apiVersion": {
@@ -30,6 +31,8 @@
             "page/index",
             "page/reader",
             "page/sections",
+            "page/prayers",
+            "page/zmanim",
             "page/settings"
           ]
         }
