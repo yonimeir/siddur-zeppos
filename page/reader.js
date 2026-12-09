@@ -1,6 +1,13 @@
-import { createWidget, widget, align, text_style, getTextLayout } from '@zos/ui'
+import {
+  createWidget,
+  deleteWidget,
+  widget,
+  align,
+  text_style,
+  getTextLayout
+} from '@zos/ui'
 import { Time } from '@zos/sensor'
-import { setScrollMode, SCROLL_MODE_FREE } from '@zos/page'
+import { setScrollMode, SCROLL_MODE_FREE, scrollTo } from '@zos/page'
 import { replace, back } from '@zos/router'
 import {
   setPageBrightTime,
@@ -12,12 +19,18 @@ import {
 import { px } from '@zos/utils'
 import { BIRKAT_HAMAZON } from '../data/birkat-hamazon'
 import { getBirkatContext, isBlockActive } from '../utils/hebrew-calendar'
-import { formatBlockText, reverseHebrewVisual } from '../utils/text-format'
+import {
+  formatBlockText,
+  reverseHebrewVisual,
+  stripNiqqud,
+  estimateDavidLibreRows
+} from '../utils/text-format'
 import { loadSettings, updateSetting } from '../utils/settings'
 
 const COLOR_BG = 0x000000
 const COLOR_TEXT = 0xffffff
 const COLOR_MUTED = 0x999999
+const COLOR_DIVIDER = 0x333333
 const COLOR_GOLD = 0xffc857
 const COLOR_GOLD_BTN = 0xd49b2a
 const COLOR_GOLD_PRESS = 0xa6781e
@@ -56,6 +69,75 @@ function uiLabel(str, settings, maxChars) {
   return str
 }
 
+function probeFontLineHeight(textSize, fontProp) {
+  const fallback = Math.ceil(textSize * 1.24)
+  let probe = null
+  let measured = 0
+  try {
+    const props = {
+      x: px(-600),
+      y: 0,
+      w: px(384),
+      h: px(Math.max(100, textSize * 3)),
+      color: COLOR_BG,
+      text_size: px(textSize),
+      line_space: 0,
+      align_h: align.RIGHT,
+      align_v: align.TOP,
+      text_style: text_style.WRAP,
+      text: 'בָּרוּךְ'
+    }
+    if (fontProp) props.font = fontProp
+    probe = createWidget(widget.TEXT, props)
+
+    if (probe && typeof probe.getLineHeight === 'function') {
+      measured = probe.getLineHeight()
+      if (measured <= 0 && typeof probe.enableCursor === 'function') {
+        probe.enableCursor(true)
+        measured = probe.getLineHeight()
+      }
+    }
+  } catch (e) {
+    measured = 0
+  } finally {
+    if (probe) {
+      try {
+        deleteWidget(probe)
+      } catch (e) {}
+    }
+  }
+
+  if (measured >= textSize * 0.95 && measured <= textSize * 1.65) {
+    return Math.ceil(measured)
+  }
+  return fallback
+}
+
+function measureBlockHeight(
+  displayText,
+  blockTextSize,
+  blockLineSpace,
+  textWidth,
+  isNote,
+  settings,
+  baseLineH
+) {
+  const bottomPad = isNote ? 6 : 10
+  if (settings.font === 'david') {
+    const rows = estimateDavidLibreRows(displayText, blockTextSize, textWidth)
+    return Math.ceil(rows * baseLineH + Math.max(0, rows - 1) * blockLineSpace) + bottomPad
+  }
+
+  const layout = getTextLayout(stripNiqqud(displayText), {
+    text_size: px(blockTextSize),
+    text_width: px(textWidth),
+    wrapped: 1
+  })
+  const rows = Math.max(1, layout.rows || 1)
+  const sysLineH = layout.height > 0 ? layout.height / rows : baseLineH
+  return Math.ceil(rows * sysLineH + Math.max(0, rows - 1) * blockLineSpace) + bottomPad
+}
+
 Page({
   onInit(params) {
     const parsed = parseParams(params)
@@ -65,7 +147,8 @@ Page({
     if (typeof idx !== 'number' || idx < 0 || idx >= total) {
       idx = 1
     }
-    this.sectionIndex = idx
+    this.targetSection = idx
+    this.scrollTimer = null
     updateSetting('lastSection', idx)
   },
 
@@ -87,168 +170,168 @@ Page({
     const gDate = readWatchDate()
     const ctx = getBirkatContext(gDate, settings.override)
     const sections = BIRKAT_HAMAZON.sections
-    const total = sections.length
-    const section = sections[this.sectionIndex]
     const fontProp = settings.font === 'david' ? 'fonts/DavidLibre-Regular.ttf' : undefined
 
     const textWidth = 384
     const textX = 46
-    const lineSpace = Math.round(settings.textSize * 0.24)
+    const noteTextSize = Math.max(22, settings.textSize - 6)
+    const lineSpace = Math.round(settings.textSize * 0.14)
+    const noteLineSpace = Math.round(noteTextSize * 0.12)
 
-    // Top progress + section title header (narrower width for circular top bezel)
-    const progressText = `${this.sectionIndex + 1} / ${total}`
-    createWidget(widget.TEXT, {
-      x: px(120),
-      y: px(36),
-      w: px(240),
-      h: px(28),
-      color: COLOR_MUTED,
-      text_size: px(20),
-      align_h: align.CENTER_H,
-      align_v: align.CENTER_V,
-      text_style: text_style.NONE,
-      text: progressText
-    })
+    const bodyLineH = probeFontLineHeight(settings.textSize, fontProp)
+    const noteLineH = probeFontLineHeight(noteTextSize, fontProp)
 
-    const titleProps = {
-      x: px(80),
-      y: px(66),
-      w: px(320),
-      h: px(40),
-      color: COLOR_GOLD,
-      text_size: px(28),
-      align_h: align.CENTER_H,
-      align_v: align.CENTER_V,
-      text_style: text_style.ELLIPSIS,
-      text: uiLabel(section.title, settings, 22)
-    }
-    if (fontProp) titleProps.font = fontProp
-    createWidget(widget.TEXT, titleProps)
+    const startSection = this.targetSection === 0 ? 0 : 1
+    const sectionOffsets = {}
+    let cursorY = 48
 
-    let cursorY = 118
+    for (let s = startSection; s < sections.length; s++) {
+      const section = sections[s]
 
-    for (let i = 0; i < section.blocks.length; i++) {
-      const block = section.blocks[i]
-      if (!isBlockActive(block, ctx)) continue
+      if (s === startSection) {
+        sectionOffsets[s] = 0
+        const titleProps = {
+          x: px(76),
+          y: px(cursorY),
+          w: px(328),
+          h: px(38),
+          color: COLOR_GOLD,
+          text_size: px(28),
+          align_h: align.CENTER_H,
+          align_v: align.CENTER_V,
+          text_style: text_style.ELLIPSIS,
+          text: uiLabel(section.title, settings, 22)
+        }
+        if (fontProp) titleProps.font = fontProp
+        createWidget(widget.TEXT, titleProps)
+        cursorY += 44
+      } else {
+        cursorY += 14
+        createWidget(widget.FILL_RECT, {
+          x: px(110),
+          y: px(cursorY),
+          w: px(260),
+          h: px(2),
+          color: COLOR_DIVIDER
+        })
+        cursorY += 12
+        sectionOffsets[s] = cursorY
 
-      // Optional highlight section label
-      if (block.highlight && block.label) {
-        const labelProps = {
+        const titleProps = {
+          x: px(68),
+          y: px(cursorY),
+          w: px(344),
+          h: px(36),
+          color: COLOR_GOLD,
+          text_size: px(26),
+          align_h: align.CENTER_H,
+          align_v: align.CENTER_V,
+          text_style: text_style.ELLIPSIS,
+          text: uiLabel(section.title, settings, 24)
+        }
+        if (fontProp) titleProps.font = fontProp
+        createWidget(widget.TEXT, titleProps)
+        cursorY += 42
+      }
+
+      const activeBlocks = []
+      for (let i = 0; i < section.blocks.length; i++) {
+        if (isBlockActive(section.blocks[i], ctx)) {
+          activeBlocks.push(section.blocks[i])
+        }
+      }
+
+      for (let i = 0; i < activeBlocks.length; i++) {
+        const block = activeBlocks[i]
+        const nextBlock = i + 1 < activeBlocks.length ? activeBlocks[i + 1] : null
+
+        if (block.highlight && block.label) {
+          const labelProps = {
+            x: px(textX),
+            y: px(cursorY),
+            w: px(textWidth),
+            h: px(28),
+            color: COLOR_GOLD,
+            text_size: px(22),
+            align_h: align.RIGHT,
+            align_v: align.CENTER_V,
+            text_style: text_style.ELLIPSIS,
+            text: uiLabel('★ ' + block.label, settings, 26)
+          }
+          if (fontProp) labelProps.font = fontProp
+          createWidget(widget.TEXT, labelProps)
+          cursorY += 30
+        }
+
+        const isNote = block.type === 'note'
+        const blockTextSize = isNote ? noteTextSize : settings.textSize
+        const blockLineSpace = isNote ? noteLineSpace : lineSpace
+        const baseLineH = isNote ? noteLineH : bodyLineH
+        const displayText = formatBlockText(block.text, settings, ctx)
+        const boxHeight = measureBlockHeight(
+          displayText,
+          blockTextSize,
+          blockLineSpace,
+          textWidth,
+          isNote,
+          settings,
+          baseLineH
+        )
+
+        if (block.highlight) {
+          createWidget(widget.FILL_RECT, {
+            x: px(436),
+            y: px(cursorY + 4),
+            w: px(5),
+            h: px(Math.max(24, boxHeight - 10)),
+            radius: px(2),
+            color: COLOR_GOLD
+          })
+        }
+
+        const widgetProps = {
           x: px(textX),
           y: px(cursorY),
           w: px(textWidth),
-          h: px(32),
-          color: COLOR_GOLD,
-          text_size: px(22),
+          h: px(boxHeight),
+          color: block.highlight ? COLOR_GOLD : isNote ? COLOR_MUTED : COLOR_TEXT,
+          text_size: px(blockTextSize),
+          line_space: px(blockLineSpace),
           align_h: align.RIGHT,
-          align_v: align.CENTER_V,
-          text_style: text_style.ELLIPSIS,
-          text: uiLabel('★ ' + block.label, settings, 26)
+          align_v: align.TOP,
+          text_style: text_style.WRAP,
+          text: displayText
         }
-        if (fontProp) labelProps.font = fontProp
-        createWidget(widget.TEXT, labelProps)
-        cursorY += 34
+        if (fontProp) widgetProps.font = fontProp
+        createWidget(widget.TEXT, widgetProps)
+
+        const isSeamlessPair =
+          block.highlight && nextBlock && nextBlock.highlight && !nextBlock.label
+        const gap = isNote || isSeamlessPair ? 4 : 10
+        cursorY += boxHeight + gap
       }
-
-      const isNote = block.type === 'note'
-      const blockTextSize = isNote ? Math.max(22, settings.textSize - 6) : settings.textSize
-      const blockLineSpace = isNote ? Math.round(blockTextSize * 0.2) : lineSpace
-      const displayText = formatBlockText(block.text, settings, ctx)
-
-      const layout = getTextLayout(displayText, {
-        text_size: px(blockTextSize),
-        text_width: px(textWidth),
-        wrapped: 1
-      })
-
-      // Safety buffer because getTextLayout measures with system font and without line_space
-      const extraBuffer = isNote ? 16 : 32
-      const boxHeight =
-        Math.ceil(layout.height * 1.35) + layout.rows * blockLineSpace + extraBuffer
-
-      if (block.highlight) {
-        createWidget(widget.FILL_RECT, {
-          x: px(436),
-          y: px(cursorY + 4),
-          w: px(5),
-          h: px(Math.max(36, boxHeight - 24)),
-          radius: px(2),
-          color: COLOR_GOLD
-        })
-      }
-
-      const widgetProps = {
-        x: px(textX),
-        y: px(cursorY),
-        w: px(textWidth),
-        h: px(boxHeight),
-        color: block.highlight ? COLOR_GOLD : isNote ? COLOR_MUTED : COLOR_TEXT,
-        text_size: px(blockTextSize),
-        line_space: px(blockLineSpace),
-        align_h: align.RIGHT,
-        align_v: align.TOP,
-        text_style: text_style.WRAP,
-        text: displayText
-      }
-      if (fontProp) widgetProps.font = fontProp
-      createWidget(widget.TEXT, widgetProps)
-
-      cursorY += boxHeight + (isNote ? 6 : 12)
     }
 
-    cursorY += 16
+    cursorY += 14
 
-    // Primary navigation row: Next (left/gold with ←) & Prev (right with →) in Hebrew RTL
-    const hasPrev = this.sectionIndex > 0
-    const hasNext = this.sectionIndex < total - 1
-
-    const nextBtnProps = {
-      x: hasPrev ? px(56) : px(72),
+    // Primary completion button at the end of Birkat HaMazon
+    const finishBtnProps = {
+      x: px(72),
       y: px(cursorY),
-      w: hasPrev ? px(178) : px(336),
+      w: px(336),
       h: px(72),
       radius: px(36),
       normal_color: COLOR_GOLD_BTN,
       press_color: COLOR_GOLD_PRESS,
       color: 0x000000,
       text_size: px(28),
-      text: uiLabel(hasNext ? 'הבא ←' : 'סיום', settings, 14),
+      text: uiLabel('סיום', settings, 14),
       click_func: () => {
-        if (hasNext) {
-          replace({
-            url: 'page/reader',
-            params: JSON.stringify({ section: this.sectionIndex + 1 })
-          })
-        } else {
-          back()
-        }
+        back()
       }
     }
-    if (fontProp) nextBtnProps.font = fontProp
-    createWidget(widget.BUTTON, nextBtnProps)
-
-    if (hasPrev) {
-      const prevBtnProps = {
-        x: px(246),
-        y: px(cursorY),
-        w: px(178),
-        h: px(72),
-        radius: px(36),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_TEXT,
-        text_size: px(28),
-        text: uiLabel('→ הקודם', settings, 14),
-        click_func: () => {
-          replace({
-            url: 'page/reader',
-            params: JSON.stringify({ section: this.sectionIndex - 1 })
-          })
-        }
-      }
-      if (fontProp) prevBtnProps.font = fontProp
-      createWidget(widget.BUTTON, prevBtnProps)
-    }
+    if (fontProp) finishBtnProps.font = fontProp
+    createWidget(widget.BUTTON, finishBtnProps)
 
     cursorY += 86
 
@@ -267,7 +350,7 @@ Page({
       click_func: () => {
         replace({
           url: 'page/sections',
-          params: JSON.stringify({ returnSection: this.sectionIndex })
+          params: JSON.stringify({ returnSection: startSection })
         })
       }
     }
@@ -288,7 +371,7 @@ Page({
       click_func: () => {
         replace({
           url: 'page/settings',
-          params: JSON.stringify({ returnSection: this.sectionIndex })
+          params: JSON.stringify({ returnSection: startSection })
         })
       }
     }
@@ -305,9 +388,30 @@ Page({
       h: px(100),
       color: COLOR_BG
     })
+
+    if (
+      this.targetSection > startSection &&
+      typeof sectionOffsets[this.targetSection] === 'number'
+    ) {
+      const targetY = Math.max(0, sectionOffsets[this.targetSection] - 42)
+      try {
+        scrollTo({ y: -px(targetY) })
+      } catch (e) {}
+      this.scrollTimer = setTimeout(() => {
+        try {
+          scrollTo({ y: -px(targetY) })
+        } catch (e) {}
+      }, 60)
+    }
   },
 
   onDestroy() {
+    if (this.scrollTimer) {
+      try {
+        clearTimeout(this.scrollTimer)
+      } catch (e) {}
+      this.scrollTimer = null
+    }
     if (this.keepAwakeEnabled) {
       try {
         resetDropWristScreenOff()

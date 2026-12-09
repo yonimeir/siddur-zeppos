@@ -9,7 +9,7 @@ import {
   getBirkatContext,
   isBlockActive
 } from '../utils/hebrew-calendar.js'
-import { formatBlockText } from '../utils/text-format.js'
+import { formatBlockText, stripNiqqud, estimateDavidLibreRows } from '../utils/text-format.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -266,12 +266,37 @@ assert.equal(BIRKAT_HAMAZON.sections.length, 6)
 const bonehBlocksChanukah = BIRKAT_HAMAZON.sections[3].blocks.filter((b) =>
   isBlockActive(b, getBirkatContext({ year: 2026, month: 12, day: 9, dayOfWeek: 3 }, 'auto'))
 )
-assert.equal(bonehBlocksChanukah.length, 3) // rachem1, rachem2, uvneh
+assert.equal(bonehBlocksChanukah.length, 2) // rachem, uvneh
 const bonehBlocksRC = BIRKAT_HAMAZON.sections[3].blocks.filter((b) =>
   isBlockActive(b, ctxRoshChodesh)
 )
-assert.equal(bonehBlocksRC.length, 5) // + 2 Yaale VeYavo blocks
-console.log('   PASS: All text formatting, Divine Name, token, and section filtering checks passed!')
+assert.equal(bonehBlocksRC.length, 3) // rachem, yaale_veyavo, uvneh
+
+// Verify block length ceiling (<= 650 UTF-16 chars per TEXT widget)
+for (const sec of BIRKAT_HAMAZON.sections) {
+  for (const blk of sec.blocks) {
+    assert.ok(
+      blk.text.length <= 650,
+      `Block too long in ${sec.id}: ${blk.text.length} chars > 650`
+    )
+  }
+}
+
+// Verify David Libre row estimator
+const hazanText = BIRKAT_HAMAZON.sections[1].blocks[0].text
+assert.equal(
+  estimateDavidLibreRows(hazanText, 34, 384),
+  estimateDavidLibreRows(stripNiqqud(hazanText), 34, 384),
+  'estimateDavidLibreRows should be invariant to niqqud combining marks'
+)
+assert.equal(estimateDavidLibreRows('רַבּוֹתַי נְבָרֵךְ:', 34, 384), 1)
+assert.equal(estimateDavidLibreRows('שלום\nעולם\nטוב', 34, 384), 3)
+const hazanRows = estimateDavidLibreRows(hazanText, 34, 384)
+assert.ok(
+  hazanRows >= 10 && hazanRows <= 15,
+  `Expected Hazan rows in [10, 15], got ${hazanRows}`
+)
+console.log('   PASS: All text formatting, Divine Name, row estimation, and section filtering checks passed!')
 
 console.log('4. Verifying Zepp OS JS compatibility (no Promise, async, await, eval, new Function, Intl)...')
 const codeDirs = ['page', 'utils', 'data']

@@ -128,3 +128,120 @@ export function formatBlockText(rawText, settings, context) {
 
   return out
 }
+
+function getDavidLibreCharEm(ch) {
+  const code = ch.charCodeAt(0)
+  if (code >= 0x0591 && code <= 0x05c7) return 0
+  if (ch === ' ') return 0.205
+  if (
+    ch === 'ג' ||
+    ch === 'ו' ||
+    ch === 'ז' ||
+    ch === 'י' ||
+    ch === 'ן' ||
+    ch === 'נ'
+  ) {
+    return 0.358
+  }
+  if (
+    ch === 'ב' ||
+    ch === 'ד' ||
+    ch === 'ך' ||
+    ch === 'כ' ||
+    ch === 'ל' ||
+    ch === 'ע' ||
+    ch === 'ף' ||
+    ch === 'פ' ||
+    ch === 'ץ' ||
+    ch === 'צ' ||
+    ch === 'ר'
+  ) {
+    return 0.498
+  }
+  if (
+    ch === 'א' ||
+    ch === 'ה' ||
+    ch === 'ח' ||
+    ch === 'ט' ||
+    ch === 'ם' ||
+    ch === 'מ' ||
+    ch === 'ס' ||
+    ch === 'ק' ||
+    ch === 'ש' ||
+    ch === 'ת'
+  ) {
+    return 0.637
+  }
+  if (ch === '׳') return 0.251
+  if (ch === '•') return 0.319
+  if (
+    ch === ':' ||
+    ch === ',' ||
+    ch === '.' ||
+    ch === '(' ||
+    ch === ')' ||
+    ch === '/' ||
+    ch === '-' ||
+    ch === '—' ||
+    ch === '״'
+  ) {
+    return 0.359
+  }
+  return 0.55
+}
+
+export function estimateDavidLibreRows(text, textSize, maxWidth) {
+  if (!text) return 1
+  const size = textSize || 34
+  const width = maxWidth || 384
+  if (size <= 0 || width <= 0) return 1
+
+  const effectiveWidth = width * 0.96
+  const spaceW = 0.205 * size
+  const paragraphs = String(text).split('\n')
+  let totalRows = 0
+
+  for (let p = 0; p < paragraphs.length; p++) {
+    const para = paragraphs[p].trim()
+    if (!para) {
+      totalRows += 1
+      continue
+    }
+
+    const words = para.split(/\s+/)
+    let lineW = 0
+    let paraRows = 1
+
+    for (let w = 0; w < words.length; w++) {
+      const word = words[w]
+      let wordEm = 0
+      for (let c = 0; c < word.length; c++) {
+        wordEm += getDavidLibreCharEm(word.charAt(c))
+      }
+      const wordW = wordEm * size
+
+      if (w === 0) {
+        if (wordW > effectiveWidth) {
+          paraRows += Math.ceil(wordW / effectiveWidth) - 1
+          lineW = wordW % effectiveWidth || effectiveWidth
+        } else {
+          lineW = wordW
+        }
+      } else if (lineW + spaceW + wordW <= effectiveWidth) {
+        lineW += spaceW + wordW
+      } else {
+        paraRows += 1
+        if (wordW > effectiveWidth) {
+          paraRows += Math.ceil(wordW / effectiveWidth) - 1
+          lineW = wordW % effectiveWidth || effectiveWidth
+        } else {
+          lineW = wordW
+        }
+      }
+    }
+
+    totalRows += paraRows
+  }
+
+  return Math.max(1, totalRows)
+}

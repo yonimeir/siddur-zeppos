@@ -77,15 +77,10 @@ function main() {
 
   // Split long passages cleanly at natural sentence boundaries (matching unpointed letters)
   const [naharot1, naharot2] = splitBeforeUnpointed(c(1), 'אם אשכחך')
-  const [nodeh1, nodeh2] = splitBeforeUnpointed(c(23), 'ועל בריתך')
   const [alHanisimChanukah1, alHanisimChanukah2] = splitBeforeUnpointed(
     c(27),
     'ואתה ברחמיך'
   )
-  const [rachem1, rachem2] = splitBeforeUnpointed(c(32), 'אלהינו אבינו רעינו'.replace('רעינו', 'רענו'))
-  const [retzeh1, retzeh2] = splitBeforeUnpointed(c(34), 'וברצונך הניח')
-  const [hatov1, hatov2] = splitBeforeUnpointed(c(48), 'שבכל יום ויום')
-  const [yiru1, yiru2] = splitBeforeUnpointed(c(75), 'פותח את ידך')
 
   // Replace static Magdil/Migdol rubric inside item 74 with runtime {MIGDOL} token
   let item74Raw = String(t[74] || '')
@@ -145,8 +140,7 @@ function main() {
         id: 'haaretz',
         title: 'ברכה ב׳ • על הארץ',
         blocks: [
-          { type: 'text', text: nodeh1 },
-          { type: 'text', text: nodeh2 },
+          { type: 'text', text: c(23) },
           {
             type: 'text',
             cond: 'chanukah',
@@ -174,33 +168,20 @@ function main() {
         id: 'boneh',
         title: 'ברכה ג׳ • בונה ירושלים',
         blocks: [
-          { type: 'text', text: rachem1 },
-          { type: 'text', text: rachem2 },
+          { type: 'text', text: c(32) },
           {
             type: 'text',
             cond: 'shabbat',
             highlight: true,
             label: 'בשבת — רצה',
-            text: retzeh1
-          },
-          {
-            type: 'text',
-            cond: 'shabbat',
-            highlight: true,
-            text: retzeh2
+            text: c(34)
           },
           {
             type: 'text',
             cond: 'yaale_veyavo',
             highlight: true,
             label: 'יעלה ויבוא',
-            text: c(36) + ' {DAY_PHRASE}'
-          },
-          {
-            type: 'text',
-            cond: 'yaale_veyavo',
-            highlight: true,
-            text: c(44)
+            text: c(36) + ' {DAY_PHRASE}\n' + c(44)
           },
           { type: 'text', text: c(46) }
         ]
@@ -209,16 +190,17 @@ function main() {
         id: 'hatov',
         title: 'ברכה ד׳ • הטוב והמטיב',
         blocks: [
-          { type: 'text', text: hatov1 },
-          { type: 'text', text: hatov2 }
+          { type: 'text', text: c(48) }
         ]
       },
       {
         id: 'harachaman',
         title: 'הרחמן וסיום',
         blocks: [
-          { type: 'text', text: [c(49), c(50), c(51), c(52)].join('\n') },
-          { type: 'text', text: [c(53), c(54), c(55)].join('\n') },
+          {
+            type: 'text',
+            text: [c(49), c(50), c(51), c(52), c(53), c(54), c(55)].join('\n')
+          },
           { type: 'note', text: 'על שלחן עצמו אומר:' },
           { type: 'text', text: c(59) },
           { type: 'note', text: 'על שלחן אחרים אומר:' },
@@ -261,8 +243,7 @@ function main() {
           },
           { type: 'text', text: closing1 },
           { type: 'text', text: closing2 },
-          { type: 'text', text: yiru1 },
-          { type: 'text', text: yiru2 }
+          { type: 'text', text: c(75) }
         ]
       }
     ]
