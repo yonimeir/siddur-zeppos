@@ -1,0 +1,15 @@
+{
+  "name": "siddur-zeppos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Siddur for Amazfit Balance 2 (Zepp OS) - Birkat HaMazon Ashkenaz POC",
+  "scripts": {
+    "fetch-text": "node scripts/fetch-birkat-hamazon.mjs",
+    "test": "node scripts/test-logic.mjs",
+    "build": "zeus build",
+    "preview": "zeus preview --target \"Amazfit Balance 2\""
+  },
+  "devDependencies": {
+    "@zeppos/zeus-cli": "^1.10.3"
+  }
+}

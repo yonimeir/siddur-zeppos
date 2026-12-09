@@ -1,0 +1,63 @@
+{
+  "configVersion": "v3",
+  "app": {
+    "appId": 1099001,
+    "appName": "סידור",
+    "appType": "app",
+    "version": {
+      "code": 1,
+      "name": "0.1.0"
+    },
+    "icon": "icon.png",
+    "vender": "SiddurWatch",
+    "description": "סידור לשעון - ברכת המזון נוסח אשכנז"
+  },
+  "permissions": [
+    "device:os.local_storage"
+  ],
+  "runtime": {
+    "apiVersion": {
+      "compatible": "3.0.0",
+      "target": "4.2.0",
+      "minVersion": "3.0.0"
+    }
+  },
+  "targets": {
+    "balance-2": {
+      "module": {
+        "page": {
+          "pages": [
+            "page/index",
+            "page/reader",
+            "page/sections",
+            "page/settings"
+          ]
+        }
+      },
+      "platforms": [
+        {
+          "name": "balance-2",
+          "deviceSource": 9568512
+        },
+        {
+          "name": "balance-2",
+          "deviceSource": 9568513
+        },
+        {
+          "name": "balance-2",
+          "deviceSource": 9568515
+        }
+      ],
+      "designWidth": 480
+    }
+  },
+  "i18n": {
+    "he-IL": {
+      "appName": "סידור"
+    },
+    "en-US": {
+      "appName": "Siddur"
+    }
+  },
+  "defaultLanguage": "he-IL"
+}
