@@ -1,9 +1,25 @@
-// Pure synchronous ES6 asset loader for multi-nusach prayers in /assets/raw/prayers/
+// Pure synchronous ES6 asset loader for multi-nusach prayers in assets/<target>/p/
 
-import { statAssetsSync, openAssetsSync, readSync, closeSync, O_RDONLY } from '@zos/fs'
-import { decodeUtf8 } from './text-format'
+import {
+  readFileSync,
+  statAssetsSync,
+  openAssetsSync,
+  statSync,
+  openSync,
+  readSync,
+  closeSync,
+  O_RDONLY
+} from '@zos/fs'
+import { decodeUtf8 } from './text-format.js'
+import { readTextFromFs } from './fs-reader.js'
 
 export const NUSACH_LIST = ['ashkenaz', 'sfard', 'edot_hamizrach']
+
+export const NUSACH_PREFIX = {
+  ashkenaz: 'a',
+  sfard: 's',
+  edot_hamizrach: 'e'
+}
 
 export const NUSACH_LABELS = {
   ashkenaz: 'אשכנז',
@@ -33,56 +49,49 @@ export const EXTRA_PRAYERS = [
 
 export { decodeUtf8 }
 
-function readAssetText(assetPath) {
-  let fd = -1
-  try {
-    const stat = statAssetsSync({ path: assetPath })
-    if (!stat || !stat.size || stat.size <= 0) return null
-    const size = stat.size
-    fd = openAssetsSync({ path: assetPath, flag: O_RDONLY })
-    if (typeof fd !== 'number' || fd < 0) return null
+let lastLoadError = ''
 
-    const buffer = new ArrayBuffer(size)
-    let bytesRead = 0
-    while (bytesRead < size) {
-      const n = readSync({
-        fd,
-        buffer,
-        options: {
-          offset: bytesRead,
-          length: size - bytesRead,
-          position: bytesRead
-        }
-      })
-      if (!n || n <= 0) break
-      bytesRead += n
-    }
-    return decodeUtf8(buffer, bytesRead)
-  } catch (e) {
-    return null
-  } finally {
-    if (typeof fd === 'number' && fd >= 0) {
-      try {
-        closeSync({ fd })
-      } catch (e) {}
-    }
-  }
+export function getLastLoadError() {
+  return lastLoadError
+}
+
+export function getPrayerAssetPath(nusach, prayerId) {
+  const safeId = prayerId || 'birkat_hamazon'
+  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
+  const prefix = NUSACH_PREFIX[safeNusach] || 'a'
+  return 'p/' + prefix + '_' + safeId + '.json'
 }
 
 export function loadPrayer(nusach, prayerId) {
+  lastLoadError = ''
   const safeId = prayerId || 'birkat_hamazon'
   const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
-  const primaryPath = 'raw/prayers/' + safeNusach + '/' + safeId + '.json'
-
-  let raw = readAssetText(primaryPath)
-  if (!raw && safeNusach !== 'ashkenaz') {
-    raw = readAssetText('raw/prayers/ashkenaz/' + safeId + '.json')
+  const fsApi = {
+    readFileSync,
+    statAssetsSync,
+    openAssetsSync,
+    statSync,
+    openSync,
+    readSync,
+    closeSync,
+    O_RDONLY
   }
-  if (!raw) return null
+
+  let res = readTextFromFs(getPrayerAssetPath(safeNusach, safeId), fsApi)
+  if (!res.text && safeNusach !== 'ashkenaz') {
+    res = readTextFromFs(getPrayerAssetPath('ashkenaz', safeId), fsApi)
+  }
+  if (!res.text) {
+    lastLoadError = res.error || 'empty'
+    console.log('[Siddur] loadPrayer failed:', safeNusach, safeId, lastLoadError)
+    return null
+  }
 
   try {
-    return JSON.parse(raw)
+    return JSON.parse(res.text)
   } catch (e) {
+    lastLoadError = 'json:' + String(e).slice(0, 32)
+    console.log('[Siddur] loadPrayer parse error:', safeNusach, safeId, lastLoadError)
     return null
   }
 }

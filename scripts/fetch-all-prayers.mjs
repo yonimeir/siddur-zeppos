@@ -19,8 +19,13 @@ import { fileURLToPath } from 'node:url'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const CACHE_DIR = path.join(ROOT, '.cache', 'sefaria')
-const OUT_DIR = path.join(ROOT, 'assets', 'raw', 'prayers')
+const OUT_DIR = path.join(ROOT, 'assets', 'balance-2', 'p')
 const TTF_PATH = path.join(ROOT, 'assets', 'balance-2', 'fonts', 'DavidLibre-Regular.ttf')
+const NUSACH_PREFIX = {
+  ashkenaz: 'a',
+  sfard: 's',
+  edot_hamizrach: 'e'
+}
 
 const MAX_BLOCK_LEN = 560
 
@@ -2351,9 +2356,10 @@ function main() {
   let maxBlockLen = 0
   let maxBlockWhere = ''
 
+  fs.mkdirSync(OUT_DIR, { recursive: true })
+
   for (const [nusach, map] of Object.entries(builders)) {
-    const dir = path.join(OUT_DIR, nusach)
-    fs.mkdirSync(dir, { recursive: true })
+    const prefix = NUSACH_PREFIX[nusach] || nusach
 
     for (const [id, prayer] of Object.entries(map)) {
       if (!prayer.sections || prayer.sections.length === 0) {
@@ -2385,7 +2391,7 @@ function main() {
         }
       }
 
-      const outPath = path.join(dir, `${id}.json`)
+      const outPath = path.join(OUT_DIR, `${prefix}_${id}.json`)
       const jsonStr = JSON.stringify(prayer)
       fs.writeFileSync(outPath, jsonStr, 'utf8')
       totalFiles += 1

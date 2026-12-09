@@ -30,6 +30,7 @@ import {
   decodeUtf8
 } from '../utils/text-format.js'
 import { FONT_LIST, FONT_CONFIGS, getFontAssetPath } from '../utils/fonts.js'
+import { readTextFromFs } from '../utils/fs-reader.js'
 import {
   CITIES,
   isIsraelDST,
@@ -40,9 +41,14 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
-const PRAYERS_DIR = path.join(ROOT, 'assets', 'raw', 'prayers')
+const PRAYERS_DIR = path.join(ROOT, 'assets', 'balance-2', 'p')
 
 const NUSACH_LIST = ['ashkenaz', 'sfard', 'edot_hamizrach']
+const NUSACH_PREFIX = {
+  ashkenaz: 'a',
+  sfard: 's',
+  edot_hamizrach: 'e'
+}
 const EXPECTED_PRAYER_IDS = [
   'shacharit_1',
   'shacharit_2',
@@ -343,7 +349,7 @@ function testZmanim() {
 // 4. UTF-8 Decoder Check
 // ---------------------------------------------------------------------------
 function testDecodeUtf8() {
-  const sampleFile = path.join(PRAYERS_DIR, 'ashkenaz', 'shacharit_4.json')
+  const sampleFile = path.join(PRAYERS_DIR, 'a_shacharit_4.json')
   const buf = fs.readFileSync(sampleFile)
   const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
   const decoded = decodeUtf8(ab, buf.byteLength)
@@ -355,6 +361,11 @@ function testDecodeUtf8() {
 // 5. All 36 Prayer JSON Assets + All 5 Font Cmaps + Fixed יְיָ Check
 // ---------------------------------------------------------------------------
 function testPrayerAssets() {
+  assert.ok(
+    !fs.existsSync(path.join(ROOT, 'assets', 'raw', 'prayers')),
+    'Old assets/raw/prayers directory must not exist'
+  )
+
   const fontCmaps = []
   const missingByFont = new Map()
   for (const fontId of FONT_LIST) {
@@ -374,9 +385,10 @@ function testPrayerAssets() {
   const heyWordRe = /(?:^|[\s.,:;([{"'״׳־]|[בלהומכש])ה׳(?=$|[\s.,:;!?)\]}"'״׳־])/
 
   for (const nusach of NUSACH_LIST) {
+    const prefix = NUSACH_PREFIX[nusach]
     for (const pid of EXPECTED_PRAYER_IDS) {
-      const fpath = path.join(PRAYERS_DIR, nusach, `${pid}.json`)
-      assert.ok(fs.existsSync(fpath), `Missing prayer JSON: ${nusach}/${pid}.json`)
+      const fpath = path.join(PRAYERS_DIR, `${prefix}_${pid}.json`)
+      assert.ok(fs.existsSync(fpath), `Missing prayer JSON: ${prefix}_${pid}.json`)
       const p = JSON.parse(fs.readFileSync(fpath, 'utf8'))
       fileCount++
 
@@ -551,10 +563,182 @@ function testRuntimeJsSafety() {
   console.log(`6. Runtime JS ES6/Zepp-OS safety check: ${runtimeFiles.length} files PASSED.`)
 }
 
+// ---------------------------------------------------------------------------
+// 7. FS Reader Multi-Strategy Tests
+// ---------------------------------------------------------------------------
+function testFsReaderStrategies() {
+  const sampleRel = 'p/a_birkat_hamazon.json'
+  const sampleBuf = fs.readFileSync(path.join(PRAYERS_DIR, 'a_birkat_hamazon.json'))
+  const sampleText = sampleBuf.toString('utf8')
+  const sampleAb = sampleBuf.buffer.slice(
+    sampleBuf.byteOffset,
+    sampleBuf.byteOffset + sampleBuf.byteLength
+  )
+
+  // Case 1: readFileSync returning UTF-8 string
+  {
+    const r = readTextFromFs(sampleRel, {
+      readFileSync: ({ path: p, options }) => {
+        assert.equal(p, 'assets://' + sampleRel)
+        assert.equal(options && options.encoding, 'utf8')
+        return sampleText
+      }
+    })
+    assert.equal(r.text, sampleText)
+    assert.equal(r.error, '')
+  }
+
+  // Case 2: readFileSync with encoding:'utf8' returning ArrayBuffer
+  {
+    const r = readTextFromFs(sampleRel, {
+      readFileSync: ({ path: p }) => {
+        assert.equal(p, 'assets://' + sampleRel)
+        return sampleAb
+      }
+    })
+    assert.equal(r.text, sampleText)
+    assert.equal(r.error, '')
+  }
+
+  // Case 3: readFileSync fails with options -> binary readFileSync({ path }) succeeds
+  {
+    const r = readTextFromFs(sampleRel, {
+      readFileSync: ({ path: p, options }) => {
+        assert.equal(p, 'assets://' + sampleRel)
+        if (options && options.encoding) throw new Error('encoding unsupported')
+        return sampleAb
+      }
+    })
+    assert.equal(r.text, sampleText)
+    assert.equal(r.error, '')
+  }
+
+  // Case 4: readFileSync unavailable -> statAssetsSync + openAssetsSync + multi-chunk readSync (NO position!)
+  {
+    let offsetCursor = 0
+    let closedFd = -1
+    const r = readTextFromFs(sampleRel, {
+      O_RDONLY: 0,
+      statAssetsSync: ({ path: p }) => (p === sampleRel ? { size: sampleBuf.length } : undefined),
+      openAssetsSync: ({ path: p }) => (p === sampleRel ? 7 : -1),
+      readSync: ({ fd, buffer, options }) => {
+        assert.equal(fd, 7)
+        if (options) {
+          assert.equal('position' in options, false, 'readSync options must never pass position')
+        }
+        const outOff = options && typeof options.offset === 'number' ? options.offset : 0
+        const reqLen = options && typeof options.length === 'number' ? options.length : 2500
+        const n = Math.min(2500, reqLen, sampleBuf.length - offsetCursor)
+        if (n <= 0) return 0
+        const dst = new Uint8Array(buffer, outOff, n)
+        dst.set(sampleBuf.subarray(offsetCursor, offsetCursor + n))
+        offsetCursor += n
+        return n
+      },
+      closeSync: ({ fd }) => {
+        closedFd = fd
+      }
+    })
+    assert.equal(r.text, sampleText)
+    assert.equal(r.error, '')
+    assert.equal(closedFd, 7)
+  }
+
+  // Case 5: readSync returning 0 on success (legacy hmFS.read semantics) while filling buffer
+  {
+    let closedFd = -1
+    const r = readTextFromFs(sampleRel, {
+      O_RDONLY: 0,
+      statAssetsSync: () => ({ size: sampleBuf.length }),
+      openAssetsSync: () => 9,
+      readSync: ({ fd, buffer }) => {
+        assert.equal(fd, 9)
+        new Uint8Array(buffer).set(sampleBuf)
+        return 0
+      },
+      closeSync: ({ fd }) => {
+        closedFd = fd
+      }
+    })
+    assert.equal(r.text, sampleText)
+    assert.equal(r.error, '')
+    assert.equal(closedFd, 9)
+  }
+
+  // Case 6: statAssetsSync returning undefined -> statSync('assets://...') + openSync('assets://...') succeeds
+  {
+    let closedFd = -1
+    const r = readTextFromFs(sampleRel, {
+      O_RDONLY: 0,
+      statAssetsSync: () => undefined,
+      openAssetsSync: () => -1,
+      statSync: ({ path: p }) => (p === 'assets://' + sampleRel ? { size: sampleBuf.length } : undefined),
+      openSync: ({ path: p }) => (p === 'assets://' + sampleRel ? 11 : -1),
+      readSync: ({ fd, buffer }) => {
+        assert.equal(fd, 11)
+        new Uint8Array(buffer).set(sampleBuf)
+        return sampleBuf.length
+      },
+      closeSync: ({ fd }) => {
+        closedFd = fd
+      }
+    })
+    assert.equal(r.text, sampleText)
+    assert.equal(r.error, '')
+    assert.equal(closedFd, 11)
+  }
+
+  // Case 7: Both stat* returning undefined -> chunked openAssetsSync fallback succeeds
+  {
+    let cursor = 0
+    let closedFd = -1
+    const r = readTextFromFs(sampleRel, {
+      O_RDONLY: 0,
+      statAssetsSync: () => undefined,
+      statSync: () => undefined,
+      openSync: () => -1,
+      openAssetsSync: ({ path: p }) => (p === sampleRel ? 13 : -1),
+      readSync: ({ fd, buffer }) => {
+        assert.equal(fd, 13)
+        const n = Math.min(buffer.byteLength, sampleBuf.length - cursor)
+        if (n <= 0) return 0
+        new Uint8Array(buffer, 0, n).set(sampleBuf.subarray(cursor, cursor + n))
+        cursor += n
+        return n
+      },
+      closeSync: ({ fd }) => {
+        closedFd = fd
+      }
+    })
+    assert.equal(r.text, sampleText)
+    assert.equal(r.error, '')
+    assert.equal(closedFd, 13)
+  }
+
+  // Case 8: All strategies failing -> returns { text: null, error } with non-empty diagnostic string
+  {
+    const r = readTextFromFs(sampleRel, {
+      O_RDONLY: 0,
+      readFileSync: () => undefined,
+      statAssetsSync: () => undefined,
+      openAssetsSync: () => -1,
+      statSync: () => undefined,
+      openSync: () => -1,
+      readSync: () => 0,
+      closeSync: () => {}
+    })
+    assert.equal(r.text, null)
+    assert.ok(typeof r.error === 'string' && r.error.length > 0, 'Diagnostic error must be non-empty')
+  }
+
+  console.log('7. FS reader 5-strategy & fallback checks (8 cases) PASSED.')
+}
+
 testHebrewCalendar1095Days()
 testHalachicRules()
 testZmanim()
 testDecodeUtf8()
 testPrayerAssets()
 testRuntimeJsSafety()
+testFsReaderStrategies()
 console.log('\nALL TESTS PASSED!')

@@ -19,7 +19,7 @@ import {
 import { px } from '@zos/utils'
 import { getSiddurContext, isBlockActive } from '../utils/hebrew-calendar'
 import { getCityCoords, getTzOffsetHours, computeZmanim } from '../utils/zmanim'
-import { loadPrayer } from '../utils/prayer-loader'
+import { loadPrayer, getLastLoadError } from '../utils/prayer-loader'
 import { getFontAssetPath } from '../utils/fonts'
 import {
   formatBlockText,
@@ -227,9 +227,9 @@ Page({
     if (!prayer || !Array.isArray(prayer.sections) || prayer.sections.length === 0) {
       const errProps = {
         x: px(60),
-        y: px(160),
+        y: px(140),
         w: px(360),
-        h: px(80),
+        h: px(76),
         color: COLOR_GOLD,
         text_size: px(28),
         align_h: align.CENTER_H,
@@ -240,9 +240,23 @@ Page({
       if (fontProp) errProps.font = fontProp
       createWidget(widget.TEXT, errProps)
 
+      const diagText = `${this.activeNusach}/${this.prayerId} (${getLastLoadError() || 'no_sec'})`
+      createWidget(widget.TEXT, {
+        x: px(56),
+        y: px(218),
+        w: px(368),
+        h: px(56),
+        color: COLOR_MUTED,
+        text_size: px(16),
+        align_h: align.CENTER_H,
+        align_v: align.CENTER_V,
+        text_style: text_style.WRAP,
+        text: diagText
+      })
+
       const backBtnOpts = {
         x: px(90),
-        y: px(270),
+        y: px(290),
         w: px(300),
         h: px(70),
         radius: px(35),
