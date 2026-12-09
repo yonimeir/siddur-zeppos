@@ -4,6 +4,7 @@ import { replace, back } from '@zos/router'
 import { px } from '@zos/utils'
 import { CITIES, getCityCoords } from '../utils/zmanim'
 import { NUSACH_LIST, NUSACH_LABELS } from '../utils/prayer-loader'
+import { FONT_LIST, getFontAssetPath, getFontLabel } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings, updateSetting } from '../utils/settings'
 
@@ -16,7 +17,6 @@ const COLOR_BTN = 0x222222
 const COLOR_BTN_PRESS = 0x383838
 
 const TEXT_SIZES = [28, 34, 40]
-const NAME_MODES = ['full', 'yy', 'hey']
 const OVERRIDES = [
   'auto',
   'weekday',
@@ -63,12 +63,6 @@ function getOverrideLabel(mode) {
   return map[mode] || 'אוטומטי'
 }
 
-function getNameModeLabel(mode) {
-  if (mode === 'yy') return 'יְיָ'
-  if (mode === 'hey') return 'ה׳'
-  return 'יְהֹוָה'
-}
-
 Page({
   onInit(params) {
     const parsed = parseParams(params)
@@ -86,7 +80,7 @@ Page({
 
   build() {
     let settings = loadSettings()
-    const fontProp = settings.font === 'david' ? 'fonts/DavidLibre-Regular.ttf' : undefined
+    const fontProp = getFontAssetPath(settings.font)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
     createWidget(widget.PAGE_SCROLLBAR, {})
@@ -162,8 +156,8 @@ Page({
 
     // 4. Font
     addToggleButton(
-      (s) => `גופן: ${s.font === 'david' ? 'David Libre' : 'מערכת'}`,
-      (s) => updateSetting('font', s.font === 'david' ? 'system' : 'david')
+      (s) => `גופן: ${getFontLabel(s.font)}`,
+      (s) => updateSetting('font', cycleArray(FONT_LIST, s.font))
     )
 
     // 5. Text size
@@ -172,25 +166,19 @@ Page({
       (s) => updateSetting('textSize', cycleArray(TEXT_SIZES, s.textSize))
     )
 
-    // 6. Divine Name mode
-    addToggleButton(
-      (s) => `שם ה׳: ${getNameModeLabel(s.nameMode)}`,
-      (s) => updateSetting('nameMode', cycleArray(NAME_MODES, s.nameMode))
-    )
-
-    // 7. Additions override
+    // 6. Additions override
     addToggleButton(
       (s) => `הוספות: ${getOverrideLabel(s.override)}`,
       (s) => updateSetting('override', cycleArray(OVERRIDES, s.override))
     )
 
-    // 8. Keep awake
+    // 7. Keep awake
     addToggleButton(
       (s) => `מסך דלוק: ${s.keepAwake ? 'פעיל' : 'כבוי'}`,
       (s) => updateSetting('keepAwake', !s.keepAwake)
     )
 
-    // 9. RTL mode
+    // 8. RTL mode
     addToggleButton(
       (s) => `כיוון טקסט: ${s.rtlMode === 'visual' ? 'היפוך' : 'טבעי'}`,
       (s) => updateSetting('rtlMode', s.rtlMode === 'native' ? 'visual' : 'native')

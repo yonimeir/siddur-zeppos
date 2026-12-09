@@ -6,6 +6,7 @@ import { px } from '@zos/utils'
 import { getSiddurContext, isBlockActive } from '../utils/hebrew-calendar'
 import { getCityCoords, getTzOffsetHours, computeZmanim } from '../utils/zmanim'
 import { loadPrayer, SHACHARIT_CHAPTERS } from '../utils/prayer-loader'
+import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings } from '../utils/settings'
 
@@ -85,7 +86,7 @@ Page({
       afterShkiah,
       prayerId: this.prayerId
     })
-    const fontProp = settings.font === 'david' ? 'fonts/DavidLibre-Regular.ttf' : undefined
+    const fontProp = getFontAssetPath(settings.font)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
     createWidget(widget.PAGE_SCROLLBAR, {})

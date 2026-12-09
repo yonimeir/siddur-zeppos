@@ -1,5 +1,7 @@
 // Pure synchronous ES6 text formatting utilities for Zepp OS Siddur
-// Handles niqqud toggle, Divine Name display modes, seasonal tokens, and optional visual RTL fallback.
+// Handles niqqud toggle, יְיָ Divine Name normalization, seasonal tokens, and optional visual RTL fallback.
+
+import { getFontConfig } from './fonts.js'
 
 const COMBINING_RE = /[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]/g
 
@@ -20,28 +22,20 @@ export function stripNiqqud(str) {
   return str.replace(COMBINING_RE, '')
 }
 
-export function formatDivineName(str, mode) {
+export function formatDivineName(str) {
   if (!str) return ''
-  if (!mode || mode === 'full') return str
 
   const tetraRe =
     /י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ו[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*/g
   const yyRe =
     /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(?=$|[\s.,:;!?)\]}"'״׳־])/g
+  const heyRe =
+    /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*[׳'])(?=$|[\s.,:;!?)\]}"'״׳־])/g
 
-  if (mode === 'yy') {
-    let out = str.replace(tetraRe, 'יְיָ')
-    out = out.replace(yyRe, '$1יְיָ')
-    return out
-  }
-
-  if (mode === 'hey') {
-    let out = str.replace(tetraRe, 'ה׳')
-    out = out.replace(yyRe, '$1ה׳')
-    return out
-  }
-
-  return str
+  let out = str.replace(tetraRe, 'יְיָ')
+  out = out.replace(yyRe, '$1יְיָ')
+  out = out.replace(heyRe, '$1יְיָ')
+  return out
 }
 
 function splitGraphemes(str) {
@@ -154,8 +148,7 @@ export function formatBlockText(rawText, settings, context) {
   out = out.replace(/\{MIGDOL\}/g, migdolWord)
   out = out.replace(/\{OMER_COUNT\}/g, omerPhrase)
 
-  const nameMode = settings && settings.nameMode ? settings.nameMode : 'full'
-  out = formatDivineName(out, nameMode)
+  out = formatDivineName(out)
 
   if (settings && settings.niqqud === false) {
     out = stripNiqqud(out)
@@ -170,10 +163,17 @@ export function formatBlockText(rawText, settings, context) {
   return out
 }
 
-function getDavidLibreCharEm(ch) {
+const DEFAULT_FONT_METRICS = {
+  sp: 0.205,
+  narrow: 0.358,
+  mid: 0.498,
+  wide: 0.637
+}
+
+function getFontCharEm(ch, metrics) {
   const code = ch.charCodeAt(0)
   if (isHebrewCombining(code)) return 0
-  if (ch === ' ') return 0.205
+  if (ch === ' ') return metrics.sp
   if (
     ch === 'ג' ||
     ch === 'ו' ||
@@ -182,7 +182,7 @@ function getDavidLibreCharEm(ch) {
     ch === 'ן' ||
     ch === 'נ'
   ) {
-    return 0.358
+    return metrics.narrow
   }
   if (
     ch === 'ב' ||
@@ -197,7 +197,7 @@ function getDavidLibreCharEm(ch) {
     ch === 'צ' ||
     ch === 'ר'
   ) {
-    return 0.498
+    return metrics.mid
   }
   if (
     ch === 'א' ||
@@ -211,7 +211,7 @@ function getDavidLibreCharEm(ch) {
     ch === 'ש' ||
     ch === 'ת'
   ) {
-    return 0.637
+    return metrics.wide
   }
   if (ch === '׳') return 0.251
   if (ch === '•') return 0.319
@@ -232,14 +232,16 @@ function getDavidLibreCharEm(ch) {
   return 0.55
 }
 
-export function estimateDavidLibreRows(text, textSize, maxWidth) {
+export function estimateFontRows(text, textSize, maxWidth, fontId) {
   if (!text) return 1
   const size = textSize || 34
   const width = maxWidth || 384
   if (size <= 0 || width <= 0) return 1
 
+  const cfg = getFontConfig(fontId)
+  const metrics = (cfg && cfg.metrics) || DEFAULT_FONT_METRICS
   const effectiveWidth = width * 0.96
-  const spaceW = 0.205 * size
+  const spaceW = metrics.sp * size
   const paragraphs = String(text).split('\n')
   let totalRows = 0
 
@@ -258,7 +260,7 @@ export function estimateDavidLibreRows(text, textSize, maxWidth) {
       const word = words[w]
       let wordEm = 0
       for (let c = 0; c < word.length; c++) {
-        wordEm += getDavidLibreCharEm(word.charAt(c))
+        wordEm += getFontCharEm(word.charAt(c), metrics)
       }
       const wordW = wordEm * size
 
@@ -286,6 +288,10 @@ export function estimateDavidLibreRows(text, textSize, maxWidth) {
   }
 
   return Math.max(1, totalRows)
+}
+
+export function estimateDavidLibreRows(text, textSize, maxWidth) {
+  return estimateFontRows(text, textSize, maxWidth, 'david')
 }
 
 export function decodeUtf8(arrayBuffer, byteLen) {

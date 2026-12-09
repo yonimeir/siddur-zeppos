@@ -20,11 +20,12 @@ import { px } from '@zos/utils'
 import { getSiddurContext, isBlockActive } from '../utils/hebrew-calendar'
 import { getCityCoords, getTzOffsetHours, computeZmanim } from '../utils/zmanim'
 import { loadPrayer } from '../utils/prayer-loader'
+import { getFontAssetPath } from '../utils/fonts'
 import {
   formatBlockText,
   reverseHebrewVisual,
   stripNiqqud,
-  estimateDavidLibreRows
+  estimateFontRows
 } from '../utils/text-format'
 import { loadSettings, saveBookmark, clearBookmark } from '../utils/settings'
 
@@ -141,8 +142,8 @@ function measureBlockHeight(
   baseLineH
 ) {
   const bottomPad = isNote ? 6 : 10
-  if (settings.font === 'david') {
-    const rows = estimateDavidLibreRows(displayText, blockTextSize, textWidth)
+  if (settings.font !== 'system') {
+    const rows = estimateFontRows(displayText, blockTextSize, textWidth, settings.font)
     return Math.ceil(rows * baseLineH + Math.max(0, rows - 1) * blockLineSpace) + bottomPad
   }
 
@@ -220,7 +221,7 @@ Page({
     setScrollMode({ mode: SCROLL_MODE_FREE })
     createWidget(widget.PAGE_SCROLLBAR, {})
 
-    const fontProp = settings.font === 'david' ? 'fonts/DavidLibre-Regular.ttf' : undefined
+    const fontProp = getFontAssetPath(settings.font)
     const prayer = loadPrayer(this.activeNusach, this.prayerId)
 
     if (!prayer || !Array.isArray(prayer.sections) || prayer.sections.length === 0) {

@@ -6,6 +6,7 @@ import { px } from '@zos/utils'
 import { getSiddurContext } from '../utils/hebrew-calendar'
 import { getCityCoords, getTzOffsetHours, computeZmanim } from '../utils/zmanim'
 import { EXTRA_PRAYERS } from '../utils/prayer-loader'
+import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings } from '../utils/settings'
 
@@ -78,7 +79,7 @@ Page({
     const zmanim = computeZmanim(clock, city.lat, city.lon, tzOffset)
     const afterShkiah = clock.nowMinutes >= zmanim.sunset
     const ctx = getSiddurContext(clock, settings.override, { afterShkiah })
-    const fontProp = settings.font === 'david' ? 'fonts/DavidLibre-Regular.ttf' : undefined
+    const fontProp = getFontAssetPath(settings.font)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
     createWidget(widget.PAGE_SCROLLBAR, {})

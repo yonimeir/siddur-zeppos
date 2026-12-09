@@ -697,7 +697,7 @@ function buildAshkenaz() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, LeDavid'))
-      s5.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      s5.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     prayers.shacharit_5 = makePrayer('shacharit_5', n, 'שחרית ה׳ • תחנון וסיום', 'shacharit', s5)
   }
@@ -725,7 +725,7 @@ function buildAshkenaz() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, LeDavid'))
-      sm.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      sm.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm)
   }
@@ -759,7 +759,7 @@ function buildAshkenaz() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, LeDavid'))
-      sa.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      sa.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     {
       const b = []
@@ -1380,7 +1380,7 @@ function buildSefard() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Sefard, Weekday Shacharit, L\'David Hashem').slice(1, 2))
-      s5.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      s5.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     prayers.shacharit_5 = makePrayer('shacharit_5', n, 'שחרית ה׳ • תחנון וסיום', 'shacharit', s5)
   }
@@ -1408,7 +1408,7 @@ function buildSefard() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Sefard, Weekday Shacharit, L\'David Hashem').slice(1, 2))
-      sm.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      sm.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm)
   }
@@ -1437,7 +1437,7 @@ function buildSefard() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Sefard, Weekday Shacharit, L\'David Hashem').slice(1, 2))
-      sa.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      sa.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     {
       const b = []
@@ -1998,7 +1998,7 @@ function buildEdot() {
     {
       const b = []
       pushText(b, loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Alenu')[5])
-      s5.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      s5.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     prayers.shacharit_5 = makePrayer('shacharit_5', n, 'שחרית ה׳ • תחנון וסיום', 'shacharit', s5)
   }
@@ -2026,7 +2026,7 @@ function buildEdot() {
     {
       const b = []
       pushText(b, loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Alenu')[5])
-      sm.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      sm.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm)
   }
@@ -2063,7 +2063,7 @@ function buildEdot() {
     {
       const b = []
       pushText(b, loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Alenu')[5])
-      sa.push({ id: 'ledavid', title: 'לדוד ה׳ אורי', cond: 'ledavid_elul', blocks: b })
+      sa.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     {
       const b = []

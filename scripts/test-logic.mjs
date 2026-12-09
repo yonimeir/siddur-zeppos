@@ -26,8 +26,10 @@ import {
   stripNiqqud,
   formatBlockText,
   estimateDavidLibreRows,
+  estimateFontRows,
   decodeUtf8
 } from '../utils/text-format.js'
+import { FONT_LIST, FONT_CONFIGS, getFontAssetPath } from '../utils/fonts.js'
 import {
   CITIES,
   isIsraelDST,
@@ -39,7 +41,6 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const PRAYERS_DIR = path.join(ROOT, 'assets', 'raw', 'prayers')
-const TTF_PATH = path.join(ROOT, 'assets', 'balance-2', 'fonts', 'DavidLibre-Regular.ttf')
 
 const NUSACH_LIST = ['ashkenaz', 'sfard', 'edot_hamizrach']
 const EXPECTED_PRAYER_IDS = [
@@ -351,14 +352,26 @@ function testDecodeUtf8() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. All 36 Prayer JSON Assets + Font Cmap + Divine Name Check
+// 5. All 36 Prayer JSON Assets + All 5 Font Cmaps + Fixed יְיָ Check
 // ---------------------------------------------------------------------------
 function testPrayerAssets() {
-  const cmap = readTtfCmap(TTF_PATH)
-  const missingGlyphs = new Set()
+  const fontCmaps = []
+  const missingByFont = new Map()
+  for (const fontId of FONT_LIST) {
+    const relFile = getFontAssetPath(fontId)
+    if (!relFile) continue
+    const ttfPath = path.join(ROOT, 'assets', 'balance-2', relFile)
+    assert.ok(fs.existsSync(ttfPath), `Missing font asset: ${ttfPath}`)
+    fontCmaps.push({ fontId, relFile, cmap: readTtfCmap(ttfPath) })
+    missingByFont.set(fontId, new Set())
+  }
+  assert.equal(fontCmaps.length, 5, 'Expected 5 embedded TTF font files')
+
+  const uiChars = '•—־׳״°0123456789()[]{}:;,.!?-" '
   let fileCount = 0
   let totalBlocks = 0
   let maxLen = 0
+  const heyWordRe = /(?:^|[\s.,:;([{"'״׳־]|[בלהומכש])ה׳(?=$|[\s.,:;!?)\]}"'״׳־])/
 
   for (const nusach of NUSACH_LIST) {
     for (const pid of EXPECTED_PRAYER_IDS) {
@@ -411,22 +424,27 @@ function testPrayerAssets() {
             `Forbidden cantillation/meteg/control char in ${nusach}/${pid}/${sec.id}`
           )
 
-          for (const ch of blk.text) {
+          for (const ch of blk.text + uiChars) {
             const cp = ch.codePointAt(0)
             if (cp === 0x0a || cp === 0x0d || cp === 0x20) continue
-            if (!cmap.has(cp)) {
-              missingGlyphs.add(`U+${cp.toString(16).toUpperCase().padStart(4, '0')}`)
+            for (const fc of fontCmaps) {
+              if (!fc.cmap.has(cp)) {
+                missingByFont.get(fc.fontId).add(`U+${cp.toString(16).toUpperCase().padStart(4, '0')}`)
+              }
             }
           }
 
           if (blk.cond) blockConds.add(blk.cond)
           fullTexts.push(blk.text)
 
-          // Verify Divine Name transformations and DavidLibre row estimator on every block
-          const yyOut = formatBlockText(blk.text, { nameMode: 'yy', niqqud: true }, { omerDay: 12 })
-          const heyOut = formatBlockText(blk.text, { nameMode: 'hey', niqqud: true }, { omerDay: 12 })
-          assert.ok(!stripNiqqud(yyOut).includes('יהוה'), `Uncaught Tetragrammaton in yy mode: ${nusach}/${pid}`)
-          assert.ok(!stripNiqqud(heyOut).includes('יהוה'), `Uncaught Tetragrammaton in hey mode: ${nusach}/${pid}`)
+          // Verify fixed יְיָ / יי output regardless of legacy settings flags
+          const outNiqqud = formatBlockText(blk.text, { nameMode: 'full', niqqud: true }, { omerDay: 12 })
+          const outPlain = formatBlockText(blk.text, { nameMode: 'hey', niqqud: false }, { omerDay: 12 })
+          const strippedNiqqud = stripNiqqud(outNiqqud)
+          assert.ok(!strippedNiqqud.includes('יהוה'), `Uncaught Tetragrammaton: ${nusach}/${pid}`)
+          assert.ok(!heyWordRe.test(strippedNiqqud), `Uncaught ה׳ in: ${nusach}/${pid}`)
+          assert.ok(!outPlain.includes('יהוה'), `Uncaught Tetragrammaton (no niqqud): ${nusach}/${pid}`)
+          assert.ok(!heyWordRe.test(outPlain), `Uncaught ה׳ (no niqqud) in: ${nusach}/${pid}`)
           assert.ok(estimateDavidLibreRows(blk.text, 34, 384) >= 1)
         }
       }
@@ -458,20 +476,37 @@ function testPrayerAssets() {
     }
   }
 
-  assert.equal(missingGlyphs.size, 0, `Missing glyphs from DavidLibre TTF: ${[...missingGlyphs].join(', ')}`)
+  for (const fc of fontCmaps) {
+    const miss = missingByFont.get(fc.fontId)
+    assert.equal(
+      miss.size,
+      0,
+      `Missing glyphs in ${fc.fontId} (${fc.relFile}): ${[...miss].join(', ')}`
+    )
+  }
+
   assert.ok(stripNiqqud('חַיִּים יְהֹוָה אור ל־').includes('חיים'))
   assert.ok(stripNiqqud('אור ל־').includes('אור ל־'), 'stripNiqqud must preserve Maqaf')
 
-  // Verify yy/hey boundary safety preserves ordinary words like חיים / חייהם / יהודה
-  const boundarySample = formatBlockText(
-    'חַיִּים בְּשָׁלוֹם יְהֹוָה בְּיְיָ וְיְיָ יְהִי',
-    { nameMode: 'hey', niqqud: false },
-    {}
+  // Verify fixed יְיָ / יי normalization preserves ordinary words like חיים and יהי
+  const sampleRaw = 'חַיִּים בְּשָׁלוֹם יְהֹוָה ה׳ לְה׳ בְּיְיָ וְיְיָ יְהִי'
+  assert.equal(
+    formatBlockText(sampleRaw, { nameMode: 'full', niqqud: true }, {}),
+    'חַיִּים בְּשָׁלוֹם יְיָ יְיָ לְיְיָ בְּיְיָ וְיְיָ יְהִי'
   )
-  assert.equal(boundarySample, 'חיים בשלום ה׳ בה׳ וה׳ יהי')
+  assert.equal(
+    formatBlockText(sampleRaw, { nameMode: 'hey', niqqud: false }, {}),
+    'חיים בשלום יי יי ליי ביי ויי יהי'
+  )
+
+  for (const fontId of FONT_LIST) {
+    assert.ok(FONT_CONFIGS[fontId] && typeof FONT_CONFIGS[fontId].label === 'string')
+    const rows = estimateFontRows('שמע ישראל יהוה אלהינו יהוה אחד ברוך שם כבוד מלכותו לעולם ועד', 34, 384, fontId)
+    assert.ok(rows >= 1 && rows <= 6, `Unexpected row estimate for font=${fontId}: ${rows}`)
+  }
 
   console.log(
-    `5. Verified all ${fileCount}/36 prayer JSONs (${totalBlocks} blocks, max ${maxLen} chars, 0 missing TTF glyphs).`
+    `5. Verified all ${fileCount}/36 prayer JSONs (${totalBlocks} blocks, max ${maxLen} chars, 0 missing glyphs across all 5 TTF fonts).`
   )
 }
 
@@ -502,13 +537,17 @@ function testRuntimeJsSafety() {
     for (const sym of ['★', '←', '▾']) {
       assert.ok(!src.includes(sym), `Unsupported font glyph "${sym}" in ${path.relative(ROOT, file)}`)
     }
-    // Check BUTTON widgets include normal_color and press_color
     const btnCount = (src.match(/widget\.BUTTON/g) || []).length
     if (btnCount > 0) {
       assert.ok(src.includes('normal_color'), `Missing normal_color in ${path.relative(ROOT, file)}`)
       assert.ok(src.includes('press_color'), `Missing press_color in ${path.relative(ROOT, file)}`)
     }
   }
+
+  const settingsSrc = fs.readFileSync(path.join(ROOT, 'page', 'settings.js'), 'utf8')
+  assert.ok(!settingsSrc.includes('שם ה׳'), 'page/settings.js must not contain שם ה׳ toggle')
+  assert.ok(!settingsSrc.includes('nameMode'), 'page/settings.js must not reference nameMode')
+
   console.log(`6. Runtime JS ES6/Zepp-OS safety check: ${runtimeFiles.length} files PASSED.`)
 }
 

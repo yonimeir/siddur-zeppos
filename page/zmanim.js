@@ -11,6 +11,7 @@ import {
   computeZmanim,
   getSmartPrayerRecommendation
 } from '../utils/zmanim'
+import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings, saveSettings } from '../utils/settings'
 
@@ -113,7 +114,7 @@ Page({
     const ctx = getSiddurContext(clock, settings.override, {
       afterShkiah: rec.isAfterShkiah
     })
-    const fontProp = settings.font === 'david' ? 'fonts/DavidLibre-Regular.ttf' : undefined
+    const fontProp = getFontAssetPath(settings.font)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
     createWidget(widget.PAGE_SCROLLBAR, {})

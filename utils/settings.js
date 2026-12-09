@@ -8,9 +8,8 @@ export const DEFAULT_SETTINGS = {
   gpsLat: null,
   gpsLon: null,
   niqqud: true,
-  font: 'david', // 'david' | 'system'
+  font: 'david', // 'david' | 'frank' | 'heebo' | 'assistant' | 'rubik' | 'system'
   textSize: 34, // 28 | 34 | 40
-  nameMode: 'full', // 'full' | 'yy' | 'hey'
   override: 'auto', // 'auto' | 'weekday' | 'rosh_chodesh' | 'chanukah' | 'purim' | 'fast_day' | 'shabbat'
   rtlMode: 'native', // 'native' | 'visual'
   keepAwake: true,
