@@ -26,11 +26,11 @@ export function formatDivineName(str) {
   if (!str) return ''
 
   const tetraRe =
-    /י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ו[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*/g
+    /י(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ה(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ו(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ה(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*/g
   const yyRe =
-    /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(?=$|[\s.,:;!?)\]}"'״׳־])/g
+    /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בדלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(?=$|[\s.,:;!?)\]}"'״׳־])/g
   const heyRe =
-    /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*[׳'])(?=$|[\s.,:;!?)\]}"'״׳־])/g
+    /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בדלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*[׳'])(?=$|[\s.,:;!?)\]}"'״׳־])/g
 
   let out = str.replace(tetraRe, 'יְיָ')
   out = out.replace(yyRe, '$1יְיָ')
@@ -59,12 +59,14 @@ function isAsciiDigit(ch) {
 function mirrorChar(ch) {
   if (ch === '(') return ')'
   if (ch === ')') return '('
+  if (ch === '[') return ']'
+  if (ch === ']') return '['
   return ch
 }
 
 function reverseHebrewRunsInLine(line) {
   // Visual RTL order for LTR-only renderers: reverse grapheme clusters across the whole line,
-  // mirror parentheses, and keep multi-digit numbers in LTR order.
+  // mirror parentheses/brackets, and keep multi-digit numbers in LTR order.
   const clusters = splitGraphemes(line)
   const reversed = []
   let i = clusters.length - 1
@@ -118,22 +120,89 @@ export function reverseHebrewVisual(str, maxCharsPerLine) {
   return visualLines.join('\n')
 }
 
-function formatOmerCount(omerDay) {
-  const n = Number(omerDay) || 0
-  if (n <= 0) return ''
+const OMER_SMALL_NUMS = [
+  '',
+  'אֶחָד',
+  'שְׁנֵי',
+  'שְׁלֹשָׁה',
+  'אַרְבָּעָה',
+  'חֲמִשָּׁה',
+  'שִׁשָּׁה',
+  'שִׁבְעָה',
+  'שְׁמוֹנָה',
+  'תִּשְׁעָה',
+  'עֲשָׂרָה',
+  'אַחַד עָשָׂר',
+  'שְׁנֵים עָשָׂר',
+  'שְׁלֹשָׁה עָשָׂר',
+  'אַרְבָּעָה עָשָׂר',
+  'חֲמִשָּׁה עָשָׂר',
+  'שִׁשָּׁה עָשָׂר',
+  'שִׁבְעָה עָשָׂר',
+  'שְׁמוֹנָה עָשָׂר',
+  'תִּשְׁעָה עָשָׂר'
+]
+
+const OMER_UNIT_WORDS = [
+  '',
+  'אֶחָד',
+  'שְׁנַיִם',
+  'שְׁלֹשָׁה',
+  'אַרְבָּעָה',
+  'חֲמִשָּׁה',
+  'שִׁשָּׁה',
+  'שִׁבְעָה',
+  'שְׁמוֹנָה',
+  'תִּשְׁעָה'
+]
+
+const OMER_REM_DAYS = [
+  '',
+  ' וְיוֹם אֶחָד',
+  ' וּשְׁנֵי יָמִים',
+  ' וּשְׁלֹשָׁה יָמִים',
+  ' וְאַרְבָּעָה יָמִים',
+  ' וַחֲמִשָּׁה יָמִים',
+  ' וְשִׁשָּׁה יָמִים'
+]
+
+const OMER_WEEK_WORDS = [
+  '',
+  'שָׁבוּעַ אֶחָד',
+  'שְׁנֵי שָׁבוּעוֹת',
+  'שְׁלֹשָׁה שָׁבוּעוֹת',
+  'אַרְבָּעָה שָׁבוּעוֹת',
+  'חֲמִשָּׁה שָׁבוּעוֹת',
+  'שִׁשָּׁה שָׁבוּעוֹת',
+  'שִׁבְעָה שָׁבוּעוֹת'
+]
+
+function formatOmerDayPhrase(n) {
+  if (n === 1) return 'יוֹם אֶחָד'
+  if (n <= 10) return OMER_SMALL_NUMS[n] + ' יָמִים'
+  if (n <= 19) return OMER_SMALL_NUMS[n] + ' יוֹם'
+  const tens = Math.floor(n / 10)
+  const units = n % 10
+  const tensWord =
+    tens === 2 ? 'עֶשְׂרִים' : tens === 3 ? 'שְׁלֹשִׁים' : 'אַרְבָּעִים'
+  if (units === 0) return tensWord + ' יוֹם'
+  const conjTen = tens === 3 ? 'וּשְׁלֹשִׁים' : 'וְ' + tensWord
+  return OMER_UNIT_WORDS[units] + ' ' + conjTen + ' יוֹם'
+}
+
+export function formatOmerCount(omerDay, nusach) {
+  const n = Math.floor(Number(omerDay) || 0)
+  if (n <= 0 || n > 49) return ''
+  const suffix = nusach === 'ashkenaz' ? 'בָּעֹמֶר' : 'לָעֹמֶר'
+  const dayPhrase = formatOmerDayPhrase(n)
   const weeks = Math.floor(n / 7)
   const rem = n % 7
-  const base =
-    n === 1
-      ? 'הַיּוֹם יוֹם אֶחָד לָעֹמֶר'
-      : n <= 10
-        ? 'הַיּוֹם ' + n + ' יָמִים לָעֹמֶר'
-        : 'הַיּוֹם ' + n + ' יוֹם לָעֹמֶר'
-  if (weeks === 0) return base
-  const wPart = weeks === 1 ? 'שָׁבוּעַ אֶחָד' : weeks + ' שָׁבוּעוֹת'
-  const dPart =
-    rem === 0 ? '' : rem === 1 ? ' וְיוֹם אֶחָד' : ' וְ' + rem + ' יָמִים'
-  return base + ' שֶׁהֵם ' + wPart + dPart
+  if (weeks === 0) {
+    return 'הַיּוֹם ' + dayPhrase + ' ' + suffix + ':'
+  }
+  const wPart = OMER_WEEK_WORDS[weeks]
+  const dPart = OMER_REM_DAYS[rem]
+  return 'הַיּוֹם ' + dayPhrase + ' שֶׁהֵם ' + wPart + dPart + ' ' + suffix + ':'
 }
 
 export function formatBlockText(rawText, settings, context) {
@@ -142,7 +211,7 @@ export function formatBlockText(rawText, settings, context) {
 
   const dayPhrase = (context && context.yaaleVeyavoPhrase) || 'רֹאשׁ הַחֹדֶשׁ הַזֶּה'
   const migdolWord = context && context.useMigdol ? 'מִגְדּוֹל' : 'מַגְדִּיל'
-  const omerPhrase = formatOmerCount(context && context.omerDay)
+  const omerPhrase = formatOmerCount(context && context.omerDay, settings && settings.nusach)
 
   out = out.replace(/\{DAY_PHRASE\}/g, dayPhrase)
   out = out.replace(/\{MIGDOL\}/g, migdolWord)

@@ -24,6 +24,7 @@ const OVERRIDES = [
   'chanukah',
   'purim',
   'fast_day',
+  'aseret_yemei_teshuva',
   'shabbat'
 ]
 const PRESET_CITIES = CITIES.filter((c) => c.id !== 'gps')
@@ -58,6 +59,7 @@ function getOverrideLabel(mode) {
     chanukah: 'חנוכה',
     purim: 'פורים',
     fast_day: 'תענית',
+    aseret_yemei_teshuva: 'עשי״ת',
     shabbat: 'שבת'
   }
   return map[mode] || 'אוטומטי'

@@ -20,10 +20,12 @@ import {
   gregorianToHebrew,
   formatHebrewDate,
   getSiddurContext,
+  getBirkatContext,
   isBlockActive
 } from '../utils/hebrew-calendar.js'
 import {
   stripNiqqud,
+  formatOmerCount,
   formatBlockText,
   estimateDavidLibreRows,
   estimateFontRows,
@@ -223,14 +225,23 @@ function testHalachicRules() {
   assert.equal(ctxRc.hallel_any, true)
   assert.equal(ctxRc.hallel_full, true) // 1 Tevet is Chanukah + Rosh Chodesh
 
-  // 2e. Ordinary Rosh Chodesh (1 Iyar): Half Hallel + Musaf RC + no Tachanun
-  const iyar1 = findHebrewDate(2, 1, 2026, 2026)
-  const ctxRcOrd = getSiddurContext(iyar1.g, 'auto')
+  // 2e. Ordinary Weekday Rosh Chodesh (1 Sivan 5786, Sunday): Half Hallel + Musaf RC + no Tachanun,
+  //     plus Shabbat Rosh Chodesh (1 Iyar 5786, Saturday): musaf_rc is false (Shabbat Musaf uses Ata Yatzarta).
+  const sivan1 = findHebrewDate(3, 1, 2026, 2026)
+  const ctxRcOrd = getSiddurContext(sivan1.g, 'auto')
+  assert.equal(ctxRcOrd.shabbat, false)
   assert.equal(ctxRcOrd.rosh_chodesh, true)
   assert.equal(ctxRcOrd.hallel_half, true)
   assert.equal(ctxRcOrd.hallel_full, false)
   assert.equal(ctxRcOrd.musaf_rc, true)
   assert.equal(ctxRcOrd.tachanun, false)
+
+  const iyar1 = findHebrewDate(2, 1, 2026, 2026)
+  const ctxRcShabbat = getSiddurContext(iyar1.g, 'auto')
+  assert.equal(ctxRcShabbat.shabbat, true)
+  assert.equal(ctxRcShabbat.rosh_chodesh, true)
+  assert.equal(ctxRcShabbat.hallel_half, true)
+  assert.equal(ctxRcShabbat.musaf_rc, false)
 
   // 2f. Chol HaMoed Pesach (Half Hallel + Skip Mizmor LeTodah) vs Chol HaMoed Sukkot (Full Hallel)
   const chmP = findHebrewDate(1, 17, 2026, 2026)
@@ -252,38 +263,76 @@ function testHalachicRules() {
   assert.equal(ctxN22.pesach, false)
   assert.equal(ctxN22.yom_tov, false)
 
-  // 2h. Shemini Atzeret (22 Tishrei) starts Mashiv HaRuach in Israel
+  // 2h. Shemini Atzeret (22 Tishrei) starts Mashiv HaRuach at Musaf/Mincha (Shacharit still Morid HaTal)
   const tish22 = findHebrewDate(7, 22, 2026, 2026)
   const ctxSA = getSiddurContext(tish22.g, 'auto')
   assert.equal(ctxSA.shemini_atzeret, true)
   assert.equal(ctxSA.mashiv_haruach, true)
   assert.equal(ctxSA.hallel_full, true)
+  const ctxSAShach = getSiddurContext(tish22.g, 'auto', { prayerId: 'shacharit_4' })
+  assert.equal(ctxSAShach.mashiv_haruach, false)
+  assert.equal(ctxSAShach.morid_hatal, true)
+  assert.equal(getSiddurContext(tish22.g, 'auto', { prayerId: 'mincha' }).mashiv_haruach, true)
 
-  // 2i. Fast Days (10 Tevet 2025-12-30 & Ta'anit Esther 11 Adar when 13 Adar is Shabbat)
+  // 2i. Fast Days (10 Tevet 2025-12-30, Ta'anit Esther 11 Adar when 13 Adar is Shabbat, Tisha B'Av 9 Av)
   const tev10 = findHebrewDate(10, 10, 2025, 2026)
   assert.equal(getSiddurContext(tev10.g, 'auto').fast_day, true)
   // 2024 had leap year Adar II where 13 Adar II was Shabbat -> 11 Adar II (2024-03-21, Thu) was Ta'anit Esther
   const taanitEst2024 = getSiddurContext({ year: 2024, month: 3, day: 21, dayOfWeek: 4 }, 'auto')
   assert.equal(taanitEst2024.fast_day, true)
   assert.equal(taanitEst2024.tachanun_long, true)
+  const av9_5786 = getSiddurContext({ year: 2026, month: 7, day: 23, dayOfWeek: 4 }, 'auto')
+  assert.equal(av9_5786.tisha_bav, true)
+  assert.equal(av9_5786.fast_day, true)
+  assert.equal(av9_5786.tachanun, false)
+  assert.equal(av9_5786.lamenatzeach, false)
 
-  // 2j. Aseret Yemei Teshuva (5 Tishrei)
+  // 2j. Aseret Yemei Teshuva (5 Tishrei) + manual 'aseret_yemei_teshuva' override
   const tish5 = findHebrewDate(7, 5, 2026, 2026)
   const ctxAyt = getSiddurContext(tish5.g, 'auto')
   assert.equal(ctxAyt.aseret_yemei_teshuva, true)
   assert.equal(ctxAyt.tachanun, true)
   assert.equal(ctxAyt.ledavid_elul, true)
 
-  // 2k. Regular Monday (long Tachanun) vs Friday Mincha (no Tachanun) vs Elul LeDavid vs Cheshvan
+  // 2k. Regular Monday, Friday Mincha, erev_shabbat, no_mizmor_letoda, hoshana_rabbah, leap_before_nisan
   const marhesh = findHebrewDate(8, 15, 2026, 2026) // Cheshvan 15, no holidays
   assert.equal(getSiddurContext(marhesh.g, 'auto').ledavid_elul, false)
+  assert.equal(getSiddurContext(marhesh.g, 'aseret_yemei_teshuva').aseret_yemei_teshuva, true)
   const ctxFriMincha = getSiddurContext(
     { year: 2026, month: 11, day: 13, dayOfWeek: 5 },
     'auto',
     { prayerId: 'mincha' }
   )
+  assert.equal(ctxFriMincha.erev_shabbat, true)
   assert.equal(ctxFriMincha.tachanun, false)
   assert.equal(ctxFriMincha.no_tachanun, true)
+  assert.equal(getSiddurContext({ year: 2026, month: 11, day: 16, dayOfWeek: 1 }, 'auto').erev_shabbat, false)
+
+  // no_mizmor_letoda: 14 Nisan (Erev Pesach), 17 Nisan (CHM Pesach), 9 Tishrei (Erev YK)
+  assert.equal(getSiddurContext(nis14.g, 'auto').no_mizmor_letoda, true)
+  assert.equal(ctxChmP.no_mizmor_letoda, true)
+  const tish9 = findHebrewDate(7, 9, 2026, 2026)
+  assert.equal(getSiddurContext(tish9.g, 'auto').no_mizmor_letoda, true)
+  assert.equal(getSiddurContext(marhesh.g, 'auto').no_mizmor_letoda, false)
+
+  // Hoshana Rabbah (21 Tishrei)
+  const tish21 = findHebrewDate(7, 21, 2026, 2026)
+  assert.equal(getSiddurContext(tish21.g, 'auto').hoshana_rabbah, true)
+
+  // leap_before_nisan: 1 Adar 5786 non-leap (false), 1 Adar I 5787 leap (true), 1 Iyar 5787 after Nisan (false)
+  assert.equal(getSiddurContext({ year: 2026, month: 2, day: 18, dayOfWeek: 3 }, 'auto').leap_before_nisan, false)
+  assert.equal(getSiddurContext({ year: 2027, month: 2, day: 8, dayOfWeek: 1 }, 'auto').leap_before_nisan, true)
+  assert.equal(getSiddurContext({ year: 2027, month: 5, day: 8, dayOfWeek: 6 }, 'auto').leap_before_nisan, false)
+
+  // Omer 1..49 Hebrew wording across all 3 nusachim
+  for (let d = 1; d <= 49; d++) {
+    const oA = formatOmerCount(d, 'ashkenaz')
+    const oS = formatOmerCount(d, 'sfard')
+    const oE = formatOmerCount(d, 'edot_hamizrach')
+    assert.ok(stripNiqqud(oA).includes('בעמר') && /[\u05B0-\u05C7]/.test(oA) && !/[0-9]/.test(oA), `Ashkenaz Omer day ${d}: ${oA}`)
+    assert.ok(stripNiqqud(oS).includes('לעמר') && /[\u05B0-\u05C7]/.test(oS) && !/[0-9]/.test(oS), `Sfard Omer day ${d}: ${oS}`)
+    assert.ok(stripNiqqud(oE).includes('לעמר') && /[\u05B0-\u05C7]/.test(oE) && !/[0-9]/.test(oE), `Edot Omer day ${d}: ${oE}`)
+  }
 
   // 2l. Evening rollover after Shkiah + Motzaei Shabbat
   const satEve = getSiddurContext(
@@ -302,7 +351,7 @@ function testHalachicRules() {
   assert.equal(isBlockActive({ cond: '!shabbat' }, { shabbat: false }), true)
   assert.equal(isBlockActive({ cond: 'dow_3' }, getSiddurContext({ year: 2026, month: 12, day: 9, dayOfWeek: 3 }, 'auto')), true)
 
-  console.log('2. Eretz Yisrael halachic rules: 20+ scenarios PASSED.')
+  console.log('2. Eretz Yisrael halachic rules & Omer 1..49 formatting: PASSED.')
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +390,10 @@ function testZmanim() {
   assert.equal(getSmartPrayerRecommendation(1100, zw).heroPrayerId, 'arvit')
   assert.equal(getSmartPrayerRecommendation(1100, zw).isAfterShkiah, true)
   assert.equal(getSmartPrayerRecommendation(200, zw).isAfterShkiah, false)
+
+  const zSrc = fs.readFileSync(path.join(ROOT, 'utils', 'zmanim.js'), 'utf8')
+  assert.ok(zSrc.includes('סוף זמן ק״ש'), 'utils/zmanim.js must label סוף זמן ק״ש with gershayim')
+  assert.ok(!zSrc.includes("'סוף זמן קש'"), 'utils/zmanim.js must not have typo סוף זמן קש')
 
   console.log('3. Solar Zmanim, Israel DST & smart recommendations PASSED.')
 }
@@ -435,6 +488,28 @@ function testPrayerAssets() {
             !/[\u0591-\u05AF\u05BD\u200B-\u200F\u2011]/.test(blk.text),
             `Forbidden cantillation/meteg/control char in ${nusach}/${pid}/${sec.id}`
           )
+          assert.ok(!blk.text.includes('\uFFFD'), `Replacement char U+FFFD in ${nusach}/${pid}/${sec.id}`)
+          assert.ok(!/\u05B9\u05B9/.test(blk.text), `Double Holam in ${nusach}/${pid}/${sec.id}`)
+          assert.ok(!/בעשי|בעש״ת|בעש"ת/.test(blk.text), `Unsplit בעשי"ת in ${nusach}/${pid}/${sec.id}`)
+
+          const hehVavHehWords = blk.text.match(/[\u0590-\u05FF]*ה[\u05B0-\u05C7]*ו[\u05B0-\u05C7]*ה[\u0590-\u05FF]*/g) || []
+          for (const w of hehVavHehWords) {
+            const wp = stripNiqqud(w)
+            assert.ok(
+              /^(?:[בדכלהומכש]{0,2})יהוה$/.test(wp) || wp === 'הוה',
+              `Corrupted הוה word "${w}" (${wp}) in ${nusach}/${pid}/${sec.id}`
+            )
+          }
+
+          if (blk.type === 'text' && !blk.text.startsWith('{')) {
+            const letters = (blk.text.match(/[\u05D0-\u05EA]/g) || []).length
+            const marks = (blk.text.match(/[\u05B0-\u05C7]/g) || []).length
+            const pl = stripNiqqud(blk.text)
+            assert.ok(
+              !(letters >= 6 && marks / letters < 0.45) && !/^(?:אם |יש לצרף|טוב ל|אין אומרים|צריך |חייב |הלכה |מנהג )/.test(pl),
+              `Unvocalized/halacha leak in text block ${nusach}/${pid}/${sec.id}: ${blk.text}`
+            )
+          }
 
           for (const ch of blk.text + uiChars) {
             const cp = ch.codePointAt(0)
@@ -500,15 +575,15 @@ function testPrayerAssets() {
   assert.ok(stripNiqqud('חַיִּים יְהֹוָה אור ל־').includes('חיים'))
   assert.ok(stripNiqqud('אור ל־').includes('אור ל־'), 'stripNiqqud must preserve Maqaf')
 
-  // Verify fixed יְיָ / יי normalization preserves ordinary words like חיים and יהי
-  const sampleRaw = 'חַיִּים בְּשָׁלוֹם יְהֹוָה ה׳ לְה׳ בְּיְיָ וְיְיָ יְהִי'
+  // Verify fixed יְיָ / יי normalization preserves ordinary words like חַיִּים, וּבְחַיֵּי, וְיַיִן, גּוֹיֵי while converting Kabbalistic Shuruk and Aramaic דַיְהֹוָה
+  const sampleRaw = 'חַיִּים וּבְחַיֵּי וְיַיִן גּוֹיֵי בְּשָׁלוֹם יְהֹוָה יוּהוּווּהוּ דַיְהֹוָה ה׳ לְה׳ בְּיְיָ וְיְיָ יְהִי'
   assert.equal(
     formatBlockText(sampleRaw, { nameMode: 'full', niqqud: true }, {}),
-    'חַיִּים בְּשָׁלוֹם יְיָ יְיָ לְיְיָ בְּיְיָ וְיְיָ יְהִי'
+    'חַיִּים וּבְחַיֵּי וְיַיִן גּוֹיֵי בְּשָׁלוֹם יְיָ יְיָ דַיְיָ יְיָ לְיְיָ בְּיְיָ וְיְיָ יְהִי'
   )
   assert.equal(
     formatBlockText(sampleRaw, { nameMode: 'hey', niqqud: false }, {}),
-    'חיים בשלום יי יי ליי ביי ויי יהי'
+    'חיים ובחיי ויין גויי בשלום יי יי דיי יי ליי ביי ויי יהי'
   )
 
   for (const fontId of FONT_LIST) {
@@ -734,6 +809,171 @@ function testFsReaderStrategies() {
   console.log('7. FS reader 5-strategy & fallback checks (8 cases) PASSED.')
 }
 
+// ---------------------------------------------------------------------------
+// 8. End-to-End Liturgical Integrity Across All 36 JSONs & 14 Calendar States
+// ---------------------------------------------------------------------------
+function testLiturgicalIntegrity() {
+  function renderPrayer(prefix, pid, gDate, overrideMode, opts, nusach, isBirkat = false) {
+    const p = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${prefix}_${pid}.json`), 'utf8'))
+    const ctx = isBirkat
+      ? getBirkatContext(gDate, overrideMode, { ...opts, prayerId: pid })
+      : getSiddurContext(gDate, overrideMode, { ...opts, prayerId: pid })
+    const textBlocks = []
+    const allBlocks = []
+    for (const sec of p.sections) {
+      if (!isBlockActive(sec, ctx)) continue
+      for (const blk of sec.blocks) {
+        if (!isBlockActive(blk, ctx)) continue
+        const formatted = formatBlockText(blk.text, { niqqud: true, nusach }, ctx)
+        const item = { sec: sec.id, type: blk.type, plain: stripNiqqud(formatted) }
+        allBlocks.push(item)
+        if (blk.type === 'text') textBlocks.push(item)
+      }
+    }
+    const amidahIds = new Set(['avot_gevurot', 'middle_berachot', 'avodah_hodayah'])
+    const amidahJoined = textBlocks.filter((x) => amidahIds.has(x.sec)).map((x) => x.plain).join('\n')
+    return {
+      ctx,
+      textJoined: textBlocks.map((x) => x.plain).join('\n'),
+      allJoined: allBlocks.map((x) => x.plain).join('\n'),
+      amidahJoined
+    }
+  }
+
+  const dWeekday = { year: 2026, month: 11, day: 16, dayOfWeek: 1, hour: 10, minute: 0 }
+  const dAyt = { year: 2026, month: 9, day: 16, dayOfWeek: 3, hour: 10, minute: 0 }
+  const dFast = { year: 2026, month: 12, day: 20, dayOfWeek: 0, hour: 13, minute: 0 }
+  const dTishaBav = { year: 2026, month: 7, day: 23, dayOfWeek: 4, hour: 13, minute: 0 }
+  const dMotzash = { year: 2026, month: 11, day: 14, dayOfWeek: 6, hour: 19, minute: 0 }
+  const dChanukah = { year: 2026, month: 12, day: 7, dayOfWeek: 1, hour: 10, minute: 0 }
+  const d1Tevet = { year: 2026, month: 12, day: 11, dayOfWeek: 5, hour: 9, minute: 0 }
+  const dPurim = { year: 2027, month: 3, day: 23, dayOfWeek: 2, hour: 10, minute: 0 }
+  const dRcNonLeap = { year: 2026, month: 2, day: 18, dayOfWeek: 3, hour: 9, minute: 0 }
+  const dRcLeap = { year: 2027, month: 2, day: 8, dayOfWeek: 1, hour: 9, minute: 0 }
+  const dRcOrd = { year: 2026, month: 4, day: 18, dayOfWeek: 6, hour: 9, minute: 0 }
+  const dSat = { year: 2026, month: 11, day: 21, dayOfWeek: 6, hour: 9, minute: 0 }
+  const baruchRe = /ברוך אתה (?:יי|יהוה)/g
+
+  for (const nusach of NUSACH_LIST) {
+    const pfx = NUSACH_PREFIX[nusach]
+
+    // Ordinary weekday Amidah x 3: 19 brachot (20 ברוך אתה יי), Avot present, zero AYT/fast/Tisha B'Av/Modim-DeRabbanan leaks
+    for (const pid of ['shacharit_4', 'mincha', 'arvit']) {
+      const r = renderPrayer(pfx, pid, dWeekday, 'auto', {}, nusach)
+      assert.equal((r.amidahJoined.match(baruchRe) || []).length, 20, `${nusach}/${pid} weekday Amidah baruch count`)
+      assert.ok(r.amidahJoined.includes('מגן אברהם'), `${nusach}/${pid} missing Avot`)
+      assert.ok(!r.amidahJoined.includes('זכרנו לחיים'), `${nusach}/${pid} leaked AYT זכרנו`)
+      assert.ok(!r.amidahJoined.includes('המלך הקדוש'), `${nusach}/${pid} leaked המלך הקדוש`)
+      assert.ok(!r.amidahJoined.includes('המלך המשפט'), `${nusach}/${pid} leaked המלך המשפט`)
+      assert.ok(!/עננו\s+(?:יי|אבינו)/.test(r.textJoined), `${nusach}/${pid} leaked עננו`)
+      assert.ok(!r.amidahJoined.includes('נחם'), `${nusach}/${pid} leaked נחם`)
+      assert.ok(!/על הנ?י?סים/.test(r.amidahJoined), `${nusach}/${pid} leaked על הניסים`)
+      assert.ok(!/יעלה ויבו?א/.test(r.amidahJoined), `${nusach}/${pid} leaked יעלה ויבוא`)
+      assert.ok(!r.amidahJoined.includes('אתה חוננתנו'), `${nusach}/${pid} leaked אתה חוננתנו`)
+      assert.ok(!r.amidahJoined.includes('אלהי כל בשר'), `${nusach}/${pid} leaked Modim DeRabbanan into text`)
+    }
+
+    // Aseret Yemei Teshuva Amidah x 3 + Kaddish
+    for (const pid of ['shacharit_4', 'mincha', 'arvit']) {
+      const r = renderPrayer(pfx, pid, dAyt, 'auto', {}, nusach)
+      assert.ok(r.amidahJoined.includes('זכרנו לחיים'), `${nusach}/${pid} AYT missing זכרנו`)
+      assert.ok(/מי כמוך אב הרחמ(?:ים|ן)/.test(r.amidahJoined), `${nusach}/${pid} AYT missing מי כמוך`)
+      assert.ok(r.amidahJoined.includes('המלך הקדוש'), `${nusach}/${pid} AYT missing המלך הקדוש`)
+      assert.ok(r.amidahJoined.includes('המלך המשפט'), `${nusach}/${pid} AYT missing המלך המשפט`)
+      assert.ok(/וכתו?ב לחיים/.test(r.amidahJoined), `${nusach}/${pid} AYT missing וכתוב`)
+      assert.ok(r.amidahJoined.includes('בספר חיים'), `${nusach}/${pid} AYT missing בספר חיים`)
+      assert.ok(/עו?שה השלום/.test(r.amidahJoined), `${nusach}/${pid} AYT missing עושה השלום`)
+    }
+    if (pfx !== 'e') {
+      const rK = renderPrayer(pfx, 'mincha', dAyt, 'auto', {}, nusach)
+      assert.ok(/לעלא לעלא|לעלא ולעלא/.test(rK.allJoined), `${nusach}/mincha AYT Kaddish missing לעלא לעלא`)
+    }
+
+    // Fast day Mincha: individual Aneinu present, Chazan Aneinu absent from text
+    {
+      const r = renderPrayer(pfx, 'mincha', dFast, 'auto', {}, nusach)
+      assert.ok(/עננו\s+(?:יי|אבינו)/.test(r.amidahJoined), `${nusach}/mincha fast missing individual עננו`)
+      assert.ok(!r.amidahJoined.includes('העונה לעמו ישראל'), `${nusach}/mincha fast has Chazan aneinu in text`)
+    }
+
+    // Tisha B'Av Mincha: Nachem + Menachem Tzion without ordinary Boneh Yerushalayim
+    {
+      const r = renderPrayer(pfx, 'mincha', dTishaBav, 'auto', {}, nusach)
+      assert.ok(r.amidahJoined.includes('נחם'), `${nusach}/mincha Tisha B'Av missing נחם`)
+      assert.ok(/מנחם ציון (?:ובונה|בבנין) ירושלים/.test(r.amidahJoined), `${nusach}/mincha Tisha B'Av missing מנחם ציון`)
+      assert.ok(
+        !/בונה ברחמיו ירושלים|אלהי דוד ובונה ירושלים|ברוך אתה יי, בונה ירושלים/.test(r.amidahJoined),
+        `${nusach}/mincha Tisha B'Av still shows ordinary בונה ירושלים`
+      )
+    }
+
+    // Motzaei Shabbat Arvit: אתה חוננתנו + ויהי נעם
+    {
+      const r = renderPrayer(pfx, 'arvit', dMotzash, 'auto', { afterShkiah: true }, nusach)
+      assert.ok(r.amidahJoined.includes('אתה חוננתנו'), `${nusach}/arvit Motzaei Shabbat missing אתה חוננתנו`)
+      assert.ok(/ויהי נו?עם/.test(r.textJoined), `${nusach}/arvit Motzaei Shabbat missing ויהי נעם`)
+    }
+
+    // Chanukah, Purim, Birkat HaMazon 1 Tevet
+    {
+      const rc = renderPrayer(pfx, 'shacharit_4', dChanukah, 'auto', {}, nusach)
+      assert.ok(/על הנ?י?סים/.test(rc.amidahJoined) && /בימי מתתיהו?/.test(rc.amidahJoined))
+      const rp = renderPrayer(pfx, 'shacharit_4', dPurim, 'auto', {}, nusach)
+      assert.ok(/על הנ?י?סים/.test(rp.amidahJoined) && rp.amidahJoined.includes('בימי מרדכי'))
+      const bm = renderPrayer(pfx, 'birkat_hamazon', d1Tevet, 'auto', {}, nusach, true)
+      assert.ok(/על הנ?י?סים/.test(bm.textJoined) && /יעלה ויבו?א/.test(bm.textJoined))
+    }
+
+    // Musaf RC: 8 baruchs, אתה גבור, ועל כלם, leap ולכפרת פשע gating, Chanukah
+    {
+      const mNon = renderPrayer(pfx, 'musaf_rc', dRcNonLeap, 'auto', {}, nusach)
+      const mLeap = renderPrayer(pfx, 'musaf_rc', dRcLeap, 'auto', {}, nusach)
+      const mHan = renderPrayer(pfx, 'musaf_rc', d1Tevet, 'auto', {}, nusach)
+      assert.equal((mNon.textJoined.match(baruchRe) || []).length, 8, `${nusach}/musaf_rc baruch count`)
+      assert.ok(mNon.textJoined.includes('אתה גבור') && mNon.textJoined.includes('ועל כלם'))
+      assert.ok(!mNon.textJoined.includes('ולכפרת פשע'), `${nusach}/musaf_rc non-leap leaked ולכפרת פשע`)
+      assert.ok(mLeap.textJoined.includes('ולכפרת פשע'), `${nusach}/musaf_rc leap missing ולכפרת פשע`)
+      assert.ok(/בימי מתתיהו?/.test(mHan.textJoined), `${nusach}/musaf_rc 1 Tevet missing Chanukah`)
+    }
+
+    // Hallel, Shabbat Psalm 92, and 245-word Shema (Shacharit 3 & Arvit)
+    {
+      const hHalf = renderPrayer(pfx, 'hallel', dRcOrd, 'auto', {}, nusach)
+      const hFull = renderPrayer(pfx, 'hallel', dChanukah, 'auto', {}, nusach)
+      if (pfx === 'e') assert.equal((hHalf.textJoined.match(baruchRe) || []).length, 0)
+      assert.ok((hFull.textJoined.match(baruchRe) || []).length >= 2)
+      const s5 = renderPrayer(pfx, 'shacharit_5', dSat, 'auto', {}, nusach)
+      assert.ok(s5.textJoined.includes('מזמור שיר ליום השבת') && s5.textJoined.includes('ולא עולתה בו'))
+
+      for (const pid of ['shacharit_3', 'arvit']) {
+        const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+        const sec = j.sections.find((s) => s.id === 'shema' || s.id === 'shema_hashkiveinu')
+        const nTxt = sec.blocks
+          .filter((b) => b.type === 'text')
+          .map((b) => stripNiqqud(formatBlockText(b.text, { niqqud: false, nusach }, dWeekday)))
+          .join(' ')
+          .replace(/[^\u05D0-\u05EA\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+        const sIdx = nTxt.indexOf('שמע ישראל יי אלהינו יי אחד')
+        const eStr = 'להיות לכם לאלהים אני יי אלהיכם'
+        const eIdx = nTxt.indexOf(eStr, sIdx)
+        assert.ok(sIdx >= 0 && eIdx > sIdx, `${nusach}/${pid} Shema boundaries`)
+        const wc = nTxt.slice(sIdx, eIdx + eStr.length).split(' ').filter(Boolean).length
+        assert.equal(wc, 245, `${nusach}/${pid} Shema 3 parshiyot + ברוך שם expected 245 words, got ${wc}`)
+      }
+    }
+  }
+
+  // Edot specific: Arvit Tisha B'Av Aneinu + shacharit_1 Tefillin rubric not in text
+  const eArvTb = renderPrayer('e', 'arvit', dTishaBav, 'auto', {}, 'edot_hamizrach')
+  assert.ok(eArvTb.amidahJoined.includes('עננו אבינו'))
+  const e1 = renderPrayer('e', 'shacharit_1', dWeekday, 'auto', {}, 'edot_hamizrach')
+  assert.ok(!e1.textJoined.includes('על מצות תפילין'))
+
+  console.log('8. End-to-end liturgical integrity across all 36 JSONs (14 calendar states): PASSED.')
+}
+
 testHebrewCalendar1095Days()
 testHalachicRules()
 testZmanim()
@@ -741,4 +981,5 @@ testDecodeUtf8()
 testPrayerAssets()
 testRuntimeJsSafety()
 testFsReaderStrategies()
+testLiturgicalIntegrity()
 console.log('\nALL TESTS PASSED!')

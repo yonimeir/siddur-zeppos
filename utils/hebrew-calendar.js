@@ -281,7 +281,7 @@ export function getSiddurContext(gDate, overrideMode, options) {
 
   // Seasonal rain/wind based on Eretz Yisrael calendar
   const isDateWinterRain =
-    (m === 7 && d >= 22) ||
+    (m === 7 && (d > 22 || (d === 22 && prayerId !== 'shacharit_4'))) ||
     m >= 8 ||
     (m === 1 && d <= 14) ||
     (m === 1 && d === 15 && prayerId === 'shacharit_4')
@@ -320,6 +320,12 @@ export function getSiddurContext(gDate, overrideMode, options) {
     shemini_atzeret: false,
     aseret_yemei_teshuva: false,
     fast_day: false,
+    tisha_bav: false,
+    hoshana_rabbah: false,
+    leap_before_nisan: false,
+    erev_shabbat: effectiveDow === 5,
+    no_mizmor_letoda: false,
+    lamenatzeach: false,
     mashiv_haruach: isDateWinterRain,
     morid_hatal: !isDateWinterRain,
     tal_umatar: isDateTalUmatar,
@@ -350,14 +356,13 @@ export function getSiddurContext(gDate, overrideMode, options) {
 
   if (mode === 'weekday') {
     ctx.weekday = true
-    ctx.mashiv_haruach = false
-    ctx.morid_hatal = true
-    ctx.tal_umatar = false
-    ctx.ten_beracha = true
+    ctx.motzaei_shabbat = false
     ctx.tachanun = true
     ctx.no_tachanun = false
     ctx.tachanun_long = effectiveDow === 1 || effectiveDow === 4
     ctx.monday_thursday = effectiveDow === 1 || effectiveDow === 4
+    ctx.no_mizmor_letoda = false
+    ctx.lamenatzeach = true
     return ctx
   }
 
@@ -367,6 +372,17 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.useMigdol = true
     ctx.no_tachanun = true
     ctx.tachanun = false
+    ctx.musaf_rc = false
+    ctx.no_mizmor_letoda = true
+    ctx.lamenatzeach = false
+    ctx.dow_0 = false
+    ctx.dow_1 = false
+    ctx.dow_2 = false
+    ctx.dow_3 = false
+    ctx.dow_4 = false
+    ctx.dow_5 = false
+    ctx.dow_6 = true
+    ctx.erev_shabbat = false
     ctx.badges.push('שבת • רצה')
     return ctx
   }
@@ -382,6 +398,8 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.musaf_rc = true
     ctx.no_tachanun = true
     ctx.tachanun = false
+    ctx.no_mizmor_letoda = false
+    ctx.lamenatzeach = false
     ctx.badges.push('ראש חודש • יעלה ויבוא • הלל • מוסף')
     return ctx
   }
@@ -397,6 +415,7 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.hallel_any = true
     ctx.no_tachanun = true
     ctx.tachanun = false
+    ctx.lamenatzeach = false
     ctx.badges.push('חנוכה • על הנסים • הלל שלם')
     return ctx
   }
@@ -410,6 +429,7 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.ten_beracha = false
     ctx.no_tachanun = true
     ctx.tachanun = false
+    ctx.lamenatzeach = false
     ctx.badges.push('פורים • על הנסים')
     return ctx
   }
@@ -421,7 +441,22 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.no_tachanun = false
     ctx.tachanun_long = effectiveDow === 1 || effectiveDow === 4
     ctx.monday_thursday = effectiveDow === 1 || effectiveDow === 4
+    ctx.lamenatzeach = true
     ctx.badges.push('יום תענית • עננו')
+    return ctx
+  }
+
+  if (mode === 'aseret_yemei_teshuva') {
+    ctx.aseret_yemei_teshuva = true
+    ctx.weekday = true
+    ctx.tachanun = true
+    ctx.no_tachanun = false
+    ctx.tachanun_long = effectiveDow === 1 || effectiveDow === 4
+    ctx.monday_thursday = effectiveDow === 1 || effectiveDow === 4
+    ctx.ledavid_elul = true
+    ctx.lamenatzeach = true
+    ctx.no_mizmor_letoda = false
+    ctx.badges.push('עשרת ימי תשובה')
     return ctx
   }
 
@@ -484,15 +519,17 @@ export function getSiddurContext(gDate, overrideMode, options) {
     !isHallelFull &&
     (isRoshChodesh || isCholHaMoedPesach || (m === 1 && d === 21))
 
-  const monthLen = lastDayOfHebrewMonth(hDate.year, m)
   const isErevMinchaSkip =
     prayerId === 'mincha' &&
     (effectiveDow === 5 ||
-      (d === monthLen && m !== 6) ||
+      (d === 29 && m !== 6) ||
       (m === 9 && d === 24) ||
       (m === purimMonth && d === 13) ||
       (hDate.isLeap && m === 12 && d === 13) ||
-      (m === 5 && d === 8))
+      (m === 5 && d === 8) ||
+      (m === 11 && d === 14) ||
+      (m === 2 && (d === 13 || d === 17)) ||
+      (m === 5 && d === 14))
 
   const isNoTachanun =
     isShabbat ||
@@ -513,6 +550,24 @@ export function getSiddurContext(gDate, overrideMode, options) {
     isErevMinchaSkip
 
   const isTachanun = !isNoTachanun
+  const isNoMizmorLetoda =
+    isShabbat ||
+    isYomTov ||
+    isPesach ||
+    (m === 1 && d === 14) ||
+    (m === 7 && d === 9)
+  const isLamenatzeach =
+    !isShabbat &&
+    !isYomTov &&
+    !isRoshChodesh &&
+    !isChanukah &&
+    !isPurim &&
+    !isShushanPurim &&
+    !isCholHaMoedPesach &&
+    !isCholHaMoedSukkot &&
+    !isTishaBav &&
+    !(m === 1 && d === 14) &&
+    !(m === 7 && d === 9)
 
   ctx.shabbat = isShabbat
   ctx.rosh_chodesh = isRoshChodesh
@@ -530,10 +585,17 @@ export function getSiddurContext(gDate, overrideMode, options) {
   ctx.shemini_atzeret = isSheminiAtzeret
   ctx.aseret_yemei_teshuva = isAseret
   ctx.fast_day = isFastDay
+  ctx.tisha_bav = isTishaBav
+  ctx.hoshana_rabbah = m === 7 && d === 21
+  ctx.leap_before_nisan = Boolean(
+    hDate.isLeap && ((m === 7 && d === 30) || (m >= 8 && m <= 12) || (m === 13 && d === 1))
+  )
+  ctx.no_mizmor_letoda = isNoMizmorLetoda
+  ctx.lamenatzeach = isLamenatzeach
   ctx.hallel_full = isHallelFull
   ctx.hallel_half = isHallelHalf
   ctx.hallel_any = isHallelFull || isHallelHalf
-  ctx.musaf_rc = isRoshChodesh
+  ctx.musaf_rc = isRoshChodesh && !isShabbat
   ctx.ledavid_elul = m === 6 || (m === 7 && d <= 21)
   ctx.monday_thursday = !isShabbat && !isYomTov && (effectiveDow === 1 || effectiveDow === 4)
   ctx.no_tachanun = isNoTachanun
@@ -557,7 +619,7 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.yaaleVeyavoPhrase = 'חַג הַמַּצּוֹת הַזֶּה'
   } else if (isShavuot) {
     ctx.yaale_veyavo = true
-    ctx.yaaleVeyavoPhrase = 'חַג הַשָּׁבֻעוֹת'
+    ctx.yaaleVeyavoPhrase = 'חַג הַשָּׁבֻעוֹת הַזֶּה'
   } else if (isRoshChodesh) {
     ctx.yaale_veyavo = true
     ctx.yaaleVeyavoPhrase = 'רֹאשׁ הַחֹדֶשׁ הַזֶּה'

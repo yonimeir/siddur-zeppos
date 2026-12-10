@@ -282,7 +282,12 @@ Page({
     const city = getCityCoords(settings)
     const tzOffset = getTzOffsetHours(clock, clock)
     const zmanim = computeZmanim(clock, city.lat, city.lon, tzOffset)
-    const afterShkiah = clock.nowMinutes >= zmanim.sunset
+    const useEveningRollover =
+      this.prayerId === 'arvit' ||
+      this.prayerId === 'shema_bedtime' ||
+      this.prayerId === 'birkat_hamazon' ||
+      this.prayerId === 'berachot'
+    const afterShkiah = useEveningRollover && clock.nowMinutes >= zmanim.sunset
 
     const ctx = getSiddurContext(clock, settings.override, {
       afterShkiah,
@@ -489,24 +494,19 @@ Page({
       if (ctx.hallel_any) {
         nextPrayerId = 'hallel'
         nextButtonLabel = ctx.hallel_full ? 'המשך: הלל שלם' : 'המשך: חצי הלל'
-      } else if (ctx.musaf_rc) {
-        nextPrayerId = 'musaf_rc'
-        nextButtonLabel = 'המשך: מוסף ר״ח'
       } else {
         nextPrayerId = 'shacharit_5'
         nextButtonLabel = 'המשך: תחנון וסיום'
       }
     } else if (this.prayerId === 'hallel') {
-      if (ctx.musaf_rc) {
-        nextPrayerId = 'musaf_rc'
-        nextButtonLabel = 'המשך: מוסף ר״ח'
-      } else {
-        nextPrayerId = 'shacharit_5'
-        nextButtonLabel = 'המשך: סיום שחרית'
-      }
-    } else if (this.prayerId === 'musaf_rc') {
       nextPrayerId = 'shacharit_5'
       nextButtonLabel = 'המשך: סיום שחרית'
+    } else if (this.prayerId === 'shacharit_5' && ctx.musaf_rc) {
+      nextPrayerId = 'musaf_rc'
+      nextButtonLabel = 'המשך: מוסף ר״ח'
+    } else if (this.prayerId === 'musaf_rc') {
+      nextPrayerId = null
+      nextButtonLabel = ''
     }
 
     if (nextPrayerId && nextButtonLabel) {
