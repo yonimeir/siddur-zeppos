@@ -1,5 +1,5 @@
 import { createWidget, widget, align, text_style, prop } from '@zos/ui'
-import { setScrollMode, SCROLL_MODE_FREE } from '@zos/page'
+import { setScrollMode, SCROLL_MODE_FREE, scrollTo, getScrollTop } from '@zos/page'
 import { replace, back } from '@zos/router'
 import { px } from '@zos/utils'
 import { CITIES, getCityCoords } from '../utils/zmanim'
@@ -7,16 +7,10 @@ import { NUSACH_LIST, NUSACH_LABELS } from '../utils/prayer-loader'
 import { FONT_LIST, getFontAssetPath, getFontLabel } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings, updateSetting } from '../utils/settings'
-
-const COLOR_BG = 0x000000
-const COLOR_TEXT = 0xffffff
-const COLOR_GOLD = 0xffc857
-const COLOR_GOLD_BTN = 0xd49b2a
-const COLOR_GOLD_PRESS = 0xa6781e
-const COLOR_BTN = 0x222222
-const COLOR_BTN_PRESS = 0x383838
+import { APP_VERSION, THEME_LIST, getTheme } from '../utils/theme'
 
 const TEXT_SIZES = [28, 34, 40]
+const PURIM_DAYS = ['14', '15', 'both']
 const OVERRIDES = [
   'auto',
   'weekday',
@@ -65,6 +59,12 @@ function getOverrideLabel(mode) {
   return map[mode] || 'אוטומטי'
 }
 
+function getPurimDayLabel(day) {
+  if (day === '15') return 'ט״ו (מוקפים)'
+  if (day === 'both') return 'י״ד וט״ו'
+  return 'י״ד (פרזים)'
+}
+
 Page({
   onInit(params) {
     const parsed = parseParams(params)
@@ -78,21 +78,27 @@ Page({
       typeof parsed.returnScrollY === 'number' && parsed.returnScrollY > 0
         ? parsed.returnScrollY
         : 0
+    this.initialScrollY =
+      typeof parsed.scrollY === 'number' && parsed.scrollY > 0 ? parsed.scrollY : 0
+    this.scrollTimer = null
   },
 
   build() {
     let settings = loadSettings()
+    const theme = getTheme(settings.theme)
     const fontProp = getFontAssetPath(settings.font)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
-    createWidget(widget.PAGE_SCROLLBAR, {})
+
+    const drawQueue = []
+    drawQueue.push(() => createWidget(widget.PAGE_SCROLLBAR, {}))
 
     const headerProps = {
       x: px(96),
       y: px(46),
       w: px(288),
       h: px(42),
-      color: COLOR_GOLD,
+      color: theme.accent,
       text_size: px(30),
       align_h: align.CENTER_H,
       align_v: align.CENTER_V,
@@ -100,38 +106,42 @@ Page({
       text: uiLabel('הגדרות תצוגה', settings, 18)
     }
     if (fontProp) headerProps.font = fontProp
-    createWidget(widget.TEXT, headerProps)
+    drawQueue.push(() => createWidget(widget.TEXT, headerProps))
 
     let cursorY = 104
 
     const addToggleButton = (getLabel, onToggle) => {
       const btnY = cursorY
+      let btn = null
       const btnOpts = {
         x: px(56),
         y: px(btnY),
         w: px(368),
         h: px(68),
         radius: px(34),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_TEXT,
+        normal_color: theme.btn,
+        press_color: theme.btnPress,
+        color: theme.text,
         text_size: px(25),
         text: uiLabel(getLabel(settings), settings, 26),
         click_func: () => {
           settings = onToggle(settings)
-          btn.setProperty(prop.MORE, {
-            x: px(56),
-            y: px(btnY),
-            w: px(368),
-            h: px(68),
-            text: uiLabel(getLabel(settings), settings, 26)
-          })
+          if (btn) {
+            btn.setProperty(prop.MORE, {
+              x: px(56),
+              y: px(btnY),
+              w: px(368),
+              h: px(68),
+              text: uiLabel(getLabel(settings), settings, 26)
+            })
+          }
         }
       }
       if (fontProp) btnOpts.font = fontProp
-      const btn = createWidget(widget.BUTTON, btnOpts)
+      drawQueue.push(() => {
+        btn = createWidget(widget.BUTTON, btnOpts)
+      })
       cursorY += 80
-      return btn
     }
 
     // 1. Nusach
@@ -168,19 +178,70 @@ Page({
       (s) => updateSetting('textSize', cycleArray(TEXT_SIZES, s.textSize))
     )
 
-    // 6. Additions override
+    // 6. Display Theme (live reload preserving scrollY)
+    const themeBtnOpts = {
+      x: px(56),
+      y: px(cursorY),
+      w: px(368),
+      h: px(68),
+      radius: px(34),
+      normal_color: theme.btn,
+      press_color: theme.btnPress,
+      color: theme.text,
+      text_size: px(25),
+      text: uiLabel(`מצב תצוגה: ${settings.theme === 'light' ? 'בהיר' : 'כהה'}`, settings, 26),
+      click_func: () => {
+        let curY = 0
+        try {
+          curY = Math.round(Math.abs(getScrollTop() || 0))
+        } catch (e) {}
+        updateSetting('theme', cycleArray(THEME_LIST, settings.theme))
+        replace({
+          url: 'page/settings',
+          params: JSON.stringify({
+            returnPrayer: this.returnPrayer,
+            returnSection: this.returnSection,
+            returnScrollY: this.returnScrollY,
+            scrollY: curY
+          })
+        })
+      }
+    }
+    if (fontProp) themeBtnOpts.font = fontProp
+    drawQueue.push(() => createWidget(widget.BUTTON, themeBtnOpts))
+    cursorY += 80
+
+    // 7. Praying with Minyan
+    addToggleButton(
+      (s) => `תפילה במניין: ${s.minyan ? 'כן' : 'לא'}`,
+      (s) => updateSetting('minyan', !s.minyan)
+    )
+
+    // 8. Prayer for the Sick
+    addToggleButton(
+      (s) => `ברכה על החולים: ${s.sickPrayer ? 'פעיל' : 'כבוי'}`,
+      (s) => updateSetting('sickPrayer', !s.sickPrayer)
+    )
+
+    // 9. Purim observance day
+    addToggleButton(
+      (s) => `פורים: ${getPurimDayLabel(s.purimDay)}`,
+      (s) => updateSetting('purimDay', cycleArray(PURIM_DAYS, s.purimDay || '14'))
+    )
+
+    // 10. Additions override
     addToggleButton(
       (s) => `הוספות: ${getOverrideLabel(s.override)}`,
       (s) => updateSetting('override', cycleArray(OVERRIDES, s.override))
     )
 
-    // 7. Keep awake
+    // 11. Keep awake
     addToggleButton(
       (s) => `מסך דלוק: ${s.keepAwake ? 'פעיל' : 'כבוי'}`,
       (s) => updateSetting('keepAwake', !s.keepAwake)
     )
 
-    // 8. RTL mode
+    // 12. RTL mode
     addToggleButton(
       (s) => `כיוון טקסט: ${s.rtlMode === 'visual' ? 'היפוך' : 'טבעי'}`,
       (s) => updateSetting('rtlMode', s.rtlMode === 'native' ? 'visual' : 'native')
@@ -195,9 +256,9 @@ Page({
       w: px(336),
       h: px(72),
       radius: px(36),
-      normal_color: COLOR_GOLD_BTN,
-      press_color: COLOR_GOLD_PRESS,
-      color: 0x000000,
+      normal_color: theme.accentBtn,
+      press_color: theme.accentPress,
+      color: theme.accentBtnText,
       text_size: px(28),
       text: uiLabel('חזור', settings, 14),
       click_func: () => {
@@ -219,9 +280,39 @@ Page({
       }
     }
     if (fontProp) backBtnOpts.font = fontProp
-    createWidget(widget.BUTTON, backBtnOpts)
+    drawQueue.push(() => createWidget(widget.BUTTON, backBtnOpts))
+    cursorY += 80
 
-    cursorY += 72
+    // Version footer
+    const verProps = {
+      x: px(96),
+      y: px(cursorY),
+      w: px(288),
+      h: px(30),
+      color: theme.muted,
+      text_size: px(18),
+      align_h: align.CENTER_H,
+      align_v: align.CENTER_V,
+      text_style: text_style.ELLIPSIS,
+      text: uiLabel(`גרסה ${APP_VERSION}`, settings, 20)
+    }
+    if (fontProp) verProps.font = fontProp
+    drawQueue.push(() => createWidget(widget.TEXT, verProps))
+    cursorY += 36
+
+    if (theme.isLight) {
+      createWidget(widget.FILL_RECT, {
+        x: 0,
+        y: px(-480),
+        w: px(480),
+        h: px(cursorY + 600),
+        color: theme.bg
+      })
+    }
+
+    for (let d = 0; d < drawQueue.length; d++) {
+      drawQueue[d]()
+    }
 
     // Bottom circular bezel spacer
     createWidget(widget.FILL_RECT, {
@@ -229,7 +320,28 @@ Page({
       y: px(cursorY),
       w: px(80),
       h: px(96),
-      color: COLOR_BG
+      color: theme.bg
     })
+
+    if (this.initialScrollY > 0) {
+      const targetPx = -Math.abs(px(this.initialScrollY))
+      try {
+        scrollTo({ y: targetPx })
+      } catch (e) {}
+      this.scrollTimer = setTimeout(() => {
+        try {
+          scrollTo({ y: targetPx })
+        } catch (e) {}
+      }, 60)
+    }
+  },
+
+  onDestroy() {
+    if (this.scrollTimer) {
+      try {
+        clearTimeout(this.scrollTimer)
+      } catch (e) {}
+      this.scrollTimer = null
+    }
   }
 })

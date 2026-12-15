@@ -14,16 +14,7 @@ import {
 import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings, saveSettings } from '../utils/settings'
-
-const COLOR_BG = 0x000000
-const COLOR_TEXT = 0xffffff
-const COLOR_MUTED = 0x999999
-const COLOR_DIVIDER = 0x222222
-const COLOR_GOLD = 0xffc857
-const COLOR_GOLD_BTN = 0xd49b2a
-const COLOR_GOLD_PRESS = 0xa6781e
-const COLOR_BTN = 0x222222
-const COLOR_BTN_PRESS = 0x383838
+import { getTheme } from '../utils/theme'
 
 function readWatchDateTime() {
   try {
@@ -106,25 +97,31 @@ Page({
 
   build() {
     const settings = loadSettings()
+    const theme = getTheme(settings.theme)
     const clock = readWatchDateTime()
     const city = getCityCoords(settings)
     const tzOffset = getTzOffsetHours(clock, clock)
     const zmanim = computeZmanim(clock, city.lat, city.lon, tzOffset)
     const rec = getSmartPrayerRecommendation(clock.nowMinutes, zmanim)
     const ctx = getSiddurContext(clock, settings.override, {
-      afterShkiah: rec.isAfterShkiah
+      afterShkiah: rec.isAfterShkiah,
+      purimDay: settings.purimDay,
+      minyan: settings.minyan,
+      sickPrayer: settings.sickPrayer
     })
     const fontProp = getFontAssetPath(settings.font)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
-    createWidget(widget.PAGE_SCROLLBAR, {})
+
+    const drawQueue = []
+    drawQueue.push(() => createWidget(widget.PAGE_SCROLLBAR, {}))
 
     const titleProps = {
       x: px(96),
       y: px(40),
       w: px(288),
       h: px(36),
-      color: COLOR_GOLD,
+      color: theme.accent,
       text_size: px(29),
       align_h: align.CENTER_H,
       align_v: align.CENTER_V,
@@ -132,14 +129,14 @@ Page({
       text: uiLabel('זמני היום', settings, 18)
     }
     if (fontProp) titleProps.font = fontProp
-    createWidget(widget.TEXT, titleProps)
+    drawQueue.push(() => createWidget(widget.TEXT, titleProps))
 
     const subProps = {
       x: px(64),
       y: px(78),
       w: px(352),
       h: px(28),
-      color: COLOR_MUTED,
+      color: theme.muted,
       text_size: px(21),
       align_h: align.CENTER_H,
       align_v: align.CENTER_V,
@@ -147,7 +144,7 @@ Page({
       text: uiLabel(`${ctx.displayDateStr} • ${city.name}`, settings, 30)
     }
     if (fontProp) subProps.font = fontProp
-    createWidget(widget.TEXT, subProps)
+    drawQueue.push(() => createWidget(widget.TEXT, subProps))
 
     let cursorY = 116
     const nextKey = rec.nextZman ? rec.nextZman.key : ''
@@ -155,9 +152,9 @@ Page({
     for (let i = 0; i < zmanim.list.length; i++) {
       const row = zmanim.list[i]
       const isNext = row.key === nextKey
-      const rowColor = isNext ? COLOR_GOLD : COLOR_TEXT
+      const rowColor = isNext ? theme.accent : theme.text
 
-      createWidget(widget.TEXT, {
+      const timeProps = {
         x: px(46),
         y: px(cursorY),
         w: px(92),
@@ -168,14 +165,15 @@ Page({
         align_v: align.CENTER_V,
         text_style: text_style.NONE,
         text: row.timeStr
-      })
+      }
+      drawQueue.push(() => createWidget(widget.TEXT, timeProps))
 
       const labelProps = {
         x: px(142),
         y: px(cursorY),
         w: px(292),
         h: px(38),
-        color: isNext ? COLOR_GOLD : COLOR_MUTED,
+        color: isNext ? theme.accent : theme.muted,
         text_size: px(23),
         align_h: align.RIGHT,
         align_v: align.CENTER_V,
@@ -183,16 +181,17 @@ Page({
         text: uiLabel(row.label, settings, 26)
       }
       if (fontProp) labelProps.font = fontProp
-      createWidget(widget.TEXT, labelProps)
+      drawQueue.push(() => createWidget(widget.TEXT, labelProps))
 
       cursorY += 40
-      createWidget(widget.FILL_RECT, {
+      const divProps = {
         x: px(56),
         y: px(cursorY),
         w: px(368),
         h: px(1),
-        color: COLOR_DIVIDER
-      })
+        color: theme.subtleDivider
+      }
+      drawQueue.push(() => createWidget(widget.FILL_RECT, divProps))
       cursorY += 4
     }
 
@@ -206,9 +205,9 @@ Page({
       w: px(368),
       h: px(64),
       radius: px(32),
-      normal_color: COLOR_BTN,
-      press_color: COLOR_BTN_PRESS,
-      color: COLOR_TEXT,
+      normal_color: theme.btn,
+      press_color: theme.btnPress,
+      color: theme.text,
       text_size: px(25),
       text: uiLabel(`עיר: ${city.name}`, settings, 24),
       click_func: () => {
@@ -219,7 +218,7 @@ Page({
       }
     }
     if (fontProp) cityBtnOpts.font = fontProp
-    createWidget(widget.BUTTON, cityBtnOpts)
+    drawQueue.push(() => createWidget(widget.BUTTON, cityBtnOpts))
     cursorY += 76
 
     // GPS update button
@@ -230,9 +229,9 @@ Page({
       w: px(368),
       h: px(64),
       radius: px(32),
-      normal_color: COLOR_BTN,
-      press_color: COLOR_BTN_PRESS,
-      color: COLOR_GOLD,
+      normal_color: theme.btn,
+      press_color: theme.btnPress,
+      color: theme.accent,
       text_size: px(24),
       text: uiLabel('עדכן מיקום GPS', settings, 24),
       click_func: () => {
@@ -291,8 +290,11 @@ Page({
         }
       }
     }
+    let gpsBtn = null
     if (fontProp) gpsBtnOpts.font = fontProp
-    const gpsBtn = createWidget(widget.BUTTON, gpsBtnOpts)
+    drawQueue.push(() => {
+      gpsBtn = createWidget(widget.BUTTON, gpsBtnOpts)
+    })
     cursorY += 78
 
     // Back button
@@ -302,9 +304,9 @@ Page({
       w: px(336),
       h: px(70),
       radius: px(35),
-      normal_color: COLOR_GOLD_BTN,
-      press_color: COLOR_GOLD_PRESS,
-      color: 0x000000,
+      normal_color: theme.accentBtn,
+      press_color: theme.accentPress,
+      color: theme.accentBtnText,
       text_size: px(28),
       text: uiLabel('חזור', settings, 14),
       click_func: () => {
@@ -312,15 +314,29 @@ Page({
       }
     }
     if (fontProp) backBtnOpts.font = fontProp
-    createWidget(widget.BUTTON, backBtnOpts)
+    drawQueue.push(() => createWidget(widget.BUTTON, backBtnOpts))
     cursorY += 70
+
+    if (theme.isLight) {
+      createWidget(widget.FILL_RECT, {
+        x: 0,
+        y: px(-480),
+        w: px(480),
+        h: px(cursorY + 600),
+        color: theme.bg
+      })
+    }
+
+    for (let d = 0; d < drawQueue.length; d++) {
+      drawQueue[d]()
+    }
 
     createWidget(widget.FILL_RECT, {
       x: px(200),
       y: px(cursorY),
       w: px(80),
       h: px(96),
-      color: COLOR_BG
+      color: theme.bg
     })
   },
 

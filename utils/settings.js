@@ -10,7 +10,11 @@ export const DEFAULT_SETTINGS = {
   niqqud: true,
   font: 'david', // 'david' | 'frank' | 'heebo' | 'assistant' | 'rubik' | 'system'
   textSize: 34, // 28 | 34 | 40
-  override: 'auto', // 'auto' | 'weekday' | 'rosh_chodesh' | 'chanukah' | 'purim' | 'fast_day' | 'shabbat'
+  override: 'auto', // 'auto' | 'weekday' | 'rosh_chodesh' | 'chanukah' | 'purim' | 'fast_day' | 'aseret_yemei_teshuva' | 'shabbat'
+  theme: 'dark', // 'dark' | 'light'
+  purimDay: '14', // '14' | '15' | 'both'
+  minyan: true, // true | false
+  sickPrayer: false, // true | false
   rtlMode: 'native', // 'native' | 'visual'
   keepAwake: true,
   bookmark: null // { prayerId, nusach, scrollY, title, sectionTitle, dateKey }

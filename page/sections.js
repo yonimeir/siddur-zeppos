@@ -9,14 +9,7 @@ import { loadPrayer, SHACHARIT_CHAPTERS } from '../utils/prayer-loader'
 import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings } from '../utils/settings'
-
-const COLOR_BG = 0x000000
-const COLOR_TEXT = 0xffffff
-const COLOR_GOLD = 0xffc857
-const COLOR_GOLD_BTN = 0xd49b2a
-const COLOR_GOLD_PRESS = 0xa6781e
-const COLOR_BTN = 0x222222
-const COLOR_BTN_PRESS = 0x383838
+import { getTheme } from '../utils/theme'
 
 function readWatchDateTime() {
   try {
@@ -89,12 +82,18 @@ Page({
     const afterShkiah = useEveningRollover && clock.nowMinutes >= zmanim.sunset
     const ctx = getSiddurContext(clock, settings.override, {
       afterShkiah,
-      prayerId: this.prayerId
+      prayerId: this.prayerId,
+      purimDay: settings.purimDay,
+      minyan: settings.minyan,
+      sickPrayer: settings.sickPrayer
     })
     const fontProp = getFontAssetPath(settings.font)
+    const theme = getTheme(settings.theme)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
-    createWidget(widget.PAGE_SCROLLBAR, {})
+
+    const drawQueue = []
+    drawQueue.push(() => createWidget(widget.PAGE_SCROLLBAR, {}))
 
     const prayer = loadPrayer(settings.nusach, this.prayerId)
     const headerTitle = prayer && prayer.title ? prayer.title : 'מקטעים'
@@ -104,7 +103,7 @@ Page({
       y: px(44),
       w: px(328),
       h: px(40),
-      color: COLOR_GOLD,
+      color: theme.accent,
       text_size: px(28),
       align_h: align.CENTER_H,
       align_v: align.CENTER_V,
@@ -112,7 +111,7 @@ Page({
       text: uiLabel(headerTitle, settings, 22)
     }
     if (fontProp) headerProps.font = fontProp
-    createWidget(widget.TEXT, headerProps)
+    drawQueue.push(() => createWidget(widget.TEXT, headerProps))
 
     let cursorY = 100
 
@@ -138,9 +137,9 @@ Page({
           w: px(368),
           h: px(68),
           radius: px(34),
-          normal_color: COLOR_BTN,
-          press_color: COLOR_BTN_PRESS,
-          color: hasHighlight ? COLOR_GOLD : COLOR_TEXT,
+          normal_color: theme.btn,
+          press_color: theme.btnPress,
+          color: hasHighlight ? theme.accent : theme.text,
           text_size: px(26),
           text: uiLabel(label, settings, 24),
           click_func: () => {
@@ -151,7 +150,7 @@ Page({
           }
         }
         if (fontProp) btnProps.font = fontProp
-        createWidget(widget.BUTTON, btnProps)
+        drawQueue.push(() => createWidget(widget.BUTTON, btnProps))
         cursorY += 80
       }
     }
@@ -165,7 +164,7 @@ Page({
         y: px(cursorY),
         w: px(320),
         h: px(34),
-        color: COLOR_GOLD,
+        color: theme.accent,
         text_size: px(24),
         align_h: align.CENTER_H,
         align_v: align.CENTER_V,
@@ -173,7 +172,7 @@ Page({
         text: uiLabel('פרקי שחרית', settings, 20)
       }
       if (fontProp) chapHeaderProps.font = fontProp
-      createWidget(widget.TEXT, chapHeaderProps)
+      drawQueue.push(() => createWidget(widget.TEXT, chapHeaderProps))
       cursorY += 44
 
       for (let c = 0; c < SHACHARIT_CHAPTERS.length; c++) {
@@ -185,9 +184,9 @@ Page({
           w: px(368),
           h: px(64),
           radius: px(32),
-          normal_color: isCurrent ? COLOR_GOLD_BTN : COLOR_BTN,
-          press_color: isCurrent ? COLOR_GOLD_PRESS : COLOR_BTN_PRESS,
-          color: isCurrent ? 0x000000 : COLOR_TEXT,
+          normal_color: isCurrent ? theme.accentBtn : theme.btn,
+          press_color: isCurrent ? theme.accentPress : theme.btnPress,
+          color: isCurrent ? theme.accentBtnText : theme.text,
           text_size: px(24),
           text: uiLabel(ch.title, settings, 26),
           click_func: () => {
@@ -198,7 +197,7 @@ Page({
           }
         }
         if (fontProp) chBtnProps.font = fontProp
-        createWidget(widget.BUTTON, chBtnProps)
+        drawQueue.push(() => createWidget(widget.BUTTON, chBtnProps))
         cursorY += 76
       }
 
@@ -209,9 +208,9 @@ Page({
           w: px(368),
           h: px(64),
           radius: px(32),
-          normal_color: COLOR_BTN,
-          press_color: COLOR_BTN_PRESS,
-          color: COLOR_GOLD,
+          normal_color: theme.btn,
+          press_color: theme.btnPress,
+          color: theme.accent,
           text_size: px(24),
           text: uiLabel(ctx.hallel_full ? '• הלל שלם' : '• חצי הלל', settings, 20),
           click_func: () => {
@@ -222,7 +221,7 @@ Page({
           }
         }
         if (fontProp) hlBtnProps.font = fontProp
-        createWidget(widget.BUTTON, hlBtnProps)
+        drawQueue.push(() => createWidget(widget.BUTTON, hlBtnProps))
         cursorY += 76
       }
 
@@ -233,9 +232,9 @@ Page({
           w: px(368),
           h: px(64),
           radius: px(32),
-          normal_color: COLOR_BTN,
-          press_color: COLOR_BTN_PRESS,
-          color: COLOR_GOLD,
+          normal_color: theme.btn,
+          press_color: theme.btnPress,
+          color: theme.accent,
           text_size: px(24),
           text: uiLabel('• מוסף לראש חודש', settings, 22),
           click_func: () => {
@@ -246,9 +245,23 @@ Page({
           }
         }
         if (fontProp) muBtnProps.font = fontProp
-        createWidget(widget.BUTTON, muBtnProps)
+        drawQueue.push(() => createWidget(widget.BUTTON, muBtnProps))
         cursorY += 76
       }
+    }
+
+    if (theme.isLight) {
+      createWidget(widget.FILL_RECT, {
+        x: 0,
+        y: px(-480),
+        w: px(480),
+        h: px(cursorY + 600),
+        color: theme.bg
+      })
+    }
+
+    for (let d = 0; d < drawQueue.length; d++) {
+      drawQueue[d]()
     }
 
     // Bottom circular bezel spacer
@@ -257,7 +270,7 @@ Page({
       y: px(cursorY),
       w: px(80),
       h: px(96),
-      color: COLOR_BG
+      color: theme.bg
     })
   }
 })

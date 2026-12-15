@@ -345,6 +345,7 @@ function pushText(blocks, rawOrClean, opts = {}) {
     if (opts.cond) blk.cond = opts.cond
     if (opts.highlight) blk.highlight = true
     if (opts.label && i === 0) blk.label = opts.label
+    if (opts.inlineBreak) blk.inlineBreak = true
     blocks.push(blk)
   }
 }
@@ -404,8 +405,10 @@ function splitAytInline(raw) {
   // Pattern 2: Kaddish לְעֵלָּא [מִן כָּל] (בעשי"ת ...) [מִן כָּל]
   if (/בעשי"ת/.test(c) && (hebRe('לעלא').test(c) || hebRe('לעילא').test(c))) {
     const normal = c.replace(/\s*\(\s*בעשי"ת[^)]*\)/g, '').replace(/\s+/g, ' ').trim()
+    const sep = '[\\s\\u05BE-]+'
+    const minKol = '(?:' + sep + hebRe('מן').source + sep + hebRe('כל').source + '[\\u05BE-]?)'
     const kaddishRe = new RegExp(
-      '((?:' + hebRe('לעלא').source + '|' + hebRe('לעילא').source + '))(?:\\s+' + hebRe('מן').source + '\\s+' + hebRe('כל').source + ')?\\s*\\(\\s*בעשי"ת\\s+([^)]+)\\)(?:\\s+' + hebRe('מן').source + '\\s+' + hebRe('כל').source + ')?',
+      '((?:' + hebRe('לעלא').source + '|' + hebRe('לעילא').source + '))' + minKol + '?\\s*\\(\\s*בעשי"ת\\s+([^)]+)\\)' + minKol + '?',
       'g'
     )
     const ayt = c
@@ -572,13 +575,164 @@ function pushSegments(blocks, rawSegs, opts = {}) {
 // 3. Prayer Assemblers
 // ---------------------------------------------------------------------------
 
-function makePrayer(id, nusach, title, group, sections, nextPrayer = null, nextLabel = null) {
+function makePrayer(id, nusach, title, group, sections, nextPrayer = null, nextLabel = null, amidahExtras = null) {
   const obj = { id, nusach, title, group, sections: sections.filter((s) => s.blocks.length > 0) }
   if (nextPrayer) {
     obj.nextPrayer = nextPrayer
     if (nextLabel) obj.nextLabel = nextLabel
   }
+  if (Array.isArray(amidahExtras) && amidahExtras.length > 0) {
+    const validExtras = amidahExtras.filter((ex) => ex && Array.isArray(ex.blocks) && ex.blocks.length > 0)
+    if (validExtras.length > 0) obj.amidahExtras = validExtras
+  }
   return obj
+}
+
+function combineCond(a, b) {
+  if (a && b) return `${a}&${b}`
+  return a || b || undefined
+}
+
+function pushKaddishSegment(blocks, raw, cond) {
+  const sp = splitAytInline(raw)
+  if (sp && sp.kind === 'alt_pair') {
+    const normCond = combineCond(cond, '!aseret_yemei_teshuva')
+    const aytCond = combineCond(cond, 'aseret_yemei_teshuva')
+    pushText(blocks, sp.normal, { type: 'text', cond: normCond, alreadyClean: true })
+    pushText(blocks, sp.ayt, {
+      type: 'text',
+      cond: aytCond,
+      highlight: true,
+      label: 'עשי״ת',
+      alreadyClean: true
+    })
+    return
+  }
+
+  let c = cleanText(raw)
+    .replace(/\[([^\]]+)\]\s*/g, '($1) ')
+    .replace(/\(\s*בא"י\s+([^)]+)\)/g, '$1')
+    .replace(/\s*\(\s*נ"א\s+[^)]+\)/g, '')
+    .replace(/^יפסע שלש פסיעות לאחור\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!c) return
+
+  const leelaRe = new RegExp(
+    hebRe('לעלא').source + '[\\s\\u05BE]+' + hebRe('מן').source + '[\\s\\u05BE]+' + hebRe('כל').source,
+    'g'
+  )
+  const osehRe = new RegExp(
+    '(' + hebRe('עשה').source + '|' + hebRe('עושה').source + ')[\\s]+' + hebRe('שלום').source,
+    'g'
+  )
+
+  if (leelaRe.test(c) || osehRe.test(c)) {
+    leelaRe.lastIndex = 0
+    osehRe.lastIndex = 0
+    const aytStr = c
+      .replace(leelaRe, 'לְעֵלָּא וּלְעֵלָּא מִכָּל')
+      .replace(osehRe, '$1 הַשָּׁלוֹם')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (aytStr !== c) {
+      pushText(blocks, c, { type: 'text', cond: combineCond(cond, '!aseret_yemei_teshuva'), alreadyClean: true })
+      pushText(blocks, aytStr, {
+        type: 'text',
+        cond: combineCond(cond, 'aseret_yemei_teshuva'),
+        highlight: true,
+        label: 'עשי״ת',
+        alreadyClean: true
+      })
+      return
+    }
+  }
+
+  pushText(blocks, c, { type: 'text', cond, alreadyClean: true })
+}
+
+function pushKaddish(blocks, nusach, kind, extraCond = null) {
+  const cond = combineCond('minyan', extraCond)
+  const labels = {
+    half: 'חצי קדיש:',
+    shalem: nusach === 'edot_hamizrach' ? 'קדיש תתקבל:' : 'קדיש שלם:',
+    yatom: nusach === 'edot_hamizrach' ? 'קדיש יהא שלמא:' : 'קדיש יתום:',
+    derabbanan: nusach === 'edot_hamizrach' ? 'קדיש על ישראל (דרבנן):' : 'קדיש דרבנן:'
+  }
+  pushNote(blocks, labels[kind] || 'קדיש:', { cond })
+
+  let segs = []
+  if (nusach === 'ashkenaz') {
+    if (kind === 'half') {
+      segs = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Pesukei Dezimra, Half Kaddish').slice(1)
+    } else if (kind === 'shalem') {
+      segs = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, Kaddish Shalem')
+    } else if (kind === 'yatom') {
+      segs = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, Mourner\'s Kaddish')
+    } else if (kind === 'derabbanan') {
+      segs = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Preparatory Prayers, Korbanot, Kaddish DeRabbanan').slice(1)
+    }
+  } else if (nusach === 'sfard') {
+    if (kind === 'half') {
+      segs = loadRef('Siddur Sefard, Weekday Shacharit, Yishtabach').slice(5, 9)
+    } else if (kind === 'shalem') {
+      segs = loadRef('Siddur Sefard, Weekday Mincha, Tachanun').slice(18, 24)
+    } else if (kind === 'yatom') {
+      segs = loadRef('Siddur Sefard, Weekday Shacharit, Aleinu').slice(5, 9)
+    } else if (kind === 'derabbanan') {
+      segs = loadRef('Siddur Sefard, Rosh Chodesh, Mussaf').slice(55, 57)
+    }
+  } else {
+    const uv = loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Uva LeSion')
+    if (kind === 'half') {
+      segs = [uv[4]]
+    } else if (kind === 'shalem') {
+      segs = uv.slice(4, 8)
+    } else if (kind === 'yatom') {
+      segs = [uv[4], uv[6], uv[7]]
+    } else if (kind === 'derabbanan') {
+      segs = loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Incense Offering').slice(32, 35)
+    }
+  }
+
+  for (const raw of segs) {
+    pushKaddishSegment(blocks, raw, cond)
+  }
+}
+
+function pushEinKeloheinuKetoret(sections, nusach) {
+  const b = []
+  if (nusach === 'ashkenaz') {
+    const ein = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, Korbanot (Israel), Ein Kelohenu')
+    const ket = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Preparatory Prayers, Korbanot, Ketoret')
+    const pit = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, Korbanot (Israel), Pitum HaKetoret')
+    pushText(b, ein[0])
+    pushText(b, ein[1])
+    pushText(b, ket[0])
+    pushSegments(b, pit.slice(0, 2))
+    pushSegments(b, ket.slice(5, 7))
+    pushText(b, cleanText(ket[7]).replace(/ג"פ:\s*/g, ''), { alreadyClean: true })
+    pushText(b, ket[8])
+    pushSegments(b, pit.slice(2, 4))
+  } else if (nusach === 'sfard') {
+    const mu = loadRef('Siddur Sefard, Rosh Chodesh, Mussaf')
+    pushSegments(b, mu.slice(44, 48))
+    pushText(b, cleanText(mu[48]).replace(/^\(\s*ג"פ:?\s*\)\s*/, ''), { alreadyClean: true })
+    pushText(b, cleanText(mu[49]).replace(/^\(\s*ג"פ:?\s*\)\s*/, ''), { alreadyClean: true })
+    pushText(b, cleanText(mu[50]).replace(/^\(\s*ג"פ:?\s*\)\s*/, ''), { alreadyClean: true })
+    pushSegments(b, mu.slice(51, 54))
+  } else {
+    const mu = loadRef('Siddur Sefard, Rosh Chodesh, Mussaf')
+    pushText(b, mu[44])
+    const einOnly = cleanText(mu[45])
+      .replace(new RegExp('\\s*' + hebRe('אתה הוא שהקטירו').source + '[\\s\\S]*$'), '')
+      .trim()
+    pushText(b, einOnly, { alreadyClean: true })
+    const incM = loadRef('Siddur Edot HaMizrach, Shabbat Mussaf, Incense Offering')
+    pushSegments(b, incM.slice(1, 9), { dropSmallNotes: true })
+  }
+  pushKaddish(b, nusach, 'derabbanan')
+  sections.push({ id: 'ein_keloheinu_ketoret', title: 'אין כאלהינו ופיטום הקטורת', blocks: b })
 }
 
 // ===========================================================================
@@ -641,12 +795,21 @@ function buildAshkenaz() {
       const rcNum = loadRef('Numbers 28:11-15')
       pushNote(b, 'בראש חודש:', { cond: 'rosh_chodesh' })
       pushSegments(b, rcNum, { cond: 'rosh_chodesh', highlight: true, label: 'מוסף ר״ח' })
+      s1.push({ id: 'korbanot', title: 'קרבנות ופרשת התמיד', blocks: b })
+    }
+    {
+      const b = []
       const ketoret = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Preparatory Prayers, Korbanot, Ketoret')
       pushSegments(b, ketoret)
+      s1.push({ id: 'pittum_haketoret', title: 'פיטום הקטורת', blocks: b })
+    }
+    {
+      const b = []
       const laws = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Preparatory Prayers, Korbanot, Laws of Sacrifices')
       pushSegments(b, laws.slice(1))
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Preparatory Prayers, Korbanot, Baraita of Rabbi Yishmael'))
-      s1.push({ id: 'korbanot', title: 'קרבנות, קטורת ורבי ישמעאל', blocks: b })
+      pushKaddish(b, n, 'derabbanan')
+      s1.push({ id: 'eizehu_mekoman', title: 'איזהו מקומן ורבי ישמעאל', blocks: b })
     }
     prayers.shacharit_1 = makePrayer('shacharit_1', n, 'שחרית א׳ • ברכות השחר', 'shacharit', s1, 'shacharit_2', 'פסוקי דזמרה')
   }
@@ -692,6 +855,7 @@ function buildAshkenaz() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Pesukei Dezimra, Yishtabach'))
+      pushKaddish(b, n, 'half')
       s2.push({ id: 'yishtabach', title: 'ישתבח', blocks: b })
     }
     prayers.shacharit_2 = makePrayer('shacharit_2', n, 'שחרית ב׳ • פסוקי דזמרה', 'shacharit', s2, 'shacharit_3', 'ק״ש וברכותיה')
@@ -703,6 +867,7 @@ function buildAshkenaz() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Blessings of the Shema, Barchu'), {
+        cond: 'minyan',
         excludeRe: /^אין להפסיק כלל/
       })
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Blessings of the Shema, First Blessing before Shema'))
@@ -715,7 +880,10 @@ function buildAshkenaz() {
     }
     {
       const b = []
-      pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Blessings of the Shema, Shema'))
+      const ashSh = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Blessings of the Shema, Shema')
+      pushText(b, ashSh[1], { cond: '!minyan' })
+      pushSegments(b, ashSh.slice(2, 10))
+      pushNote(b, 'חזן: יְהֹוָה אֱלֹהֵיכֶם אֱמֶת.', { cond: 'minyan' })
       s3.push({ id: 'shema', title: 'קריאת שמע', blocks: b })
     }
     {
@@ -730,8 +898,9 @@ function buildAshkenaz() {
   function buildAshkenazAmidahSections(mode) {
     const pre = 'Siddur Ashkenaz, Weekday, Shacharit, Amidah'
     const secs = []
+    const extras = []
 
-    // 1. Avot, Gevurot & Kedushah
+    // 1. Avot, Gevurot & Kedushah (Kedushah extracted into amidahExtras)
     {
       const b = []
       const pat = loadRef(`${pre}, Patriarchs`)
@@ -761,8 +930,9 @@ function buildAshkenaz() {
 
       if (mode !== 'maariv') {
         const ked = loadRef(`${pre}, Kedushah`)
-        pushNote(b, 'קדושה בחזרת הש״ץ:')
-        for (const raw of ked) pushAytSplit(b, raw, { type: 'note', maxLen: 500 })
+        const kb = []
+        for (const raw of ked) pushAytSplit(kb, raw, { type: 'note', cond: 'minyan', maxLen: 500 })
+        extras.push({ id: 'kedusha', title: 'קדושה (חזרת הש״ץ)', cond: 'minyan', blocks: kb })
       }
       const hol = loadRef(`${pre}, Holiness of God`)
       pushText(b, hol[0])
@@ -790,18 +960,23 @@ function buildAshkenaz() {
       pushSegments(b, loadRef(`${pre}, Repentance`))
       pushSegments(b, loadRef(`${pre}, Forgiveness`))
       pushSegments(b, loadRef(`${pre}, Redemption`).slice(0, 1))
-      pushSegments(b, loadRef(`${pre}, Healing`))
+
+      const heal = loadRef(`${pre}, Healing`)
+      pushText(b, heal[0])
+      const sickClean = cleanText(heal[2])
+      pushText(b, sickClean, { cond: 'sick_prayer', highlight: true, label: 'תפילה על החולה', alreadyClean: true })
+      const sb = []
+      pushText(sb, sickClean, { alreadyClean: true })
+      extras.push({ id: 'sick_prayer', title: 'תפילה על החולה (רפאנו)', cond: '!sick_prayer', blocks: sb })
+      pushText(b, heal[3])
+
       const prosp = loadRef(`${pre}, Prosperity`)
-      pushText(b, cleanText(prosp[0]) + ' ' + cleanText(prosp[2]) + ' ' + cleanText(prosp[5]), {
-        cond: 'ten_beracha',
-        alreadyClean: true
-      })
-      pushText(b, cleanText(prosp[0]) + ' ' + cleanText(prosp[4]) + ' ' + cleanText(prosp[5]), {
-        cond: 'tal_umatar',
-        highlight: true,
-        label: 'טל ומטר',
-        alreadyClean: true
-      })
+      const prospPrefix = cleanText(prosp[0]).replace(new RegExp('\\s*' + hebRe('ותן').source + '$'), '').trim()
+      pushText(b, prospPrefix, { inlineBreak: true, alreadyClean: true })
+      pushText(b, 'וְתֵן ' + cleanText(prosp[2]), { cond: 'ten_beracha', inlineBreak: true, alreadyClean: true })
+      pushText(b, 'וְתֵן ' + cleanText(prosp[4]), { cond: 'tal_umatar', highlight: true, inlineBreak: true, alreadyClean: true })
+      pushText(b, prosp[5])
+
       pushSegments(b, loadRef(`${pre}, Gathering the Exiles`))
       const jus = loadRef(`${pre}, Justice`)
       pushText(b, jus[0])
@@ -869,8 +1044,9 @@ function buildAshkenaz() {
       const th = loadRef(`${pre}, Thanksgiving`)
       pushText(b, th[1])
       if (mode !== 'maariv') {
-        pushNote(b, 'מודים דרבנן בחזרת הש״ץ:')
-        pushText(b, th[3], { type: 'note', stripAllSmall: false })
+        const mb = []
+        pushText(mb, th[3], { type: 'note', cond: 'minyan', stripAllSmall: false })
+        extras.push({ id: 'modim_derabbanan', title: 'מודים דרבנן', cond: 'minyan', blocks: mb })
       }
       pushText(b, th[5], { cond: 'chanukah|purim', highlight: true, label: 'על הניסים' })
       pushText(b, th[6].replace(/^<small>[^<]*<\/small>\s*/, ''), {
@@ -894,12 +1070,14 @@ function buildAshkenaz() {
 
       if (mode === 'shacharit') {
         const bk = loadRef(`${pre}, Birkat Kohanim`)
-        pushNote(b, 'ברכת כהנים בחזרת הש״ץ:')
-        pushSegments(b, bk, { type: 'note', maxNoteLen: 500 })
+        const bkb = []
+        pushSegments(bkb, bk, { type: 'note', cond: 'minyan', maxNoteLen: 500 })
+        extras.push({ id: 'birkat_kohanim', title: 'ברכת כהנים (חזרת הש״ץ)', cond: 'minyan', blocks: bkb })
       } else if (mode === 'mincha') {
         const bkM = loadRef('Siddur Ashkenaz, Weekday, Minchah, Amida, Birkat Kohanim')
-        pushNote(b, 'ברכת כהנים בתענית ציבור:', { cond: 'fast_day' })
-        pushSegments(b, bkM.slice(1), { cond: 'fast_day', type: 'note', maxNoteLen: 500 })
+        const bkb = []
+        pushSegments(bkb, bkM.slice(1), { cond: 'minyan&fast_day', type: 'note', maxNoteLen: 500 })
+        extras.push({ id: 'birkat_kohanim', title: 'ברכת כהנים (תענית)', cond: 'minyan&fast_day', blocks: bkb })
       }
 
       if (mode === 'mincha') {
@@ -945,19 +1123,23 @@ function buildAshkenaz() {
       pushText(b, conc[3])
       secs.push({ id: 'avodah_hodayah', title: 'רצה, מודים ושלום', blocks: b })
     }
-    return secs
+    return { sections: secs, extras }
   }
 
   // --- shacharit_4: שחרית ד׳ • עמידה ---
-  prayers.shacharit_4 = makePrayer(
-    'shacharit_4',
-    n,
-    'שחרית ד׳ • עמידה',
-    'shacharit',
-    buildAshkenazAmidahSections('shacharit'),
-    'shacharit_5',
-    'תחנון וסיום'
-  )
+  {
+    const am = buildAshkenazAmidahSections('shacharit')
+    prayers.shacharit_4 = makePrayer(
+      'shacharit_4',
+      n,
+      'שחרית ד׳ • עמידה',
+      'shacharit',
+      am.sections,
+      'shacharit_5',
+      'תחנון וסיום',
+      am.extras
+    )
+  }
 
   // --- shacharit_5: שחרית ה׳ • תחנון וסיום ---
   {
@@ -980,10 +1162,12 @@ function buildAshkenaz() {
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Post Amidah, Tachanun, Shomer Yisrael'), {
         cond: 'tachanun'
       })
+      pushKaddish(b, n, 'half', 'tachanun')
       s5.push({ id: 'tachanun', title: 'תחנון', cond: 'tachanun', blocks: b })
     }
     {
       const b = []
+      pushKaddish(b, n, 'half', 'no_tachanun&!hallel_any')
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, Ashrei'))
       pushSegments(
         b,
@@ -991,11 +1175,13 @@ function buildAshkenaz() {
         { cond: 'lamenatzeach' }
       )
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, Uva Letzion').slice(1))
+      pushKaddish(b, n, 'shalem')
       s5.push({ id: 'ashrei_uva', title: 'אשרי ובא לציון', blocks: b })
     }
     {
       const b = []
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, Alenu'))
+      pushKaddish(b, n, 'yatom')
       s5.push({ id: 'aleinu', title: 'עלינו לשבח', blocks: b })
     }
     {
@@ -1011,6 +1197,7 @@ function buildAshkenaz() {
       for (const dc of dayConfigs) {
         const b = []
         pushSegments(b, song.slice(dc.start, dc.end))
+        pushKaddish(b, n, 'yatom')
         s5.push({ id: `shir_${dc.dow}`, title: dc.title, cond: dc.dow, blocks: b })
       }
       {
@@ -1018,6 +1205,7 @@ function buildAshkenaz() {
         const ps92 = loadRef('Psalms 92')
         pushNote(b, 'בשבת אומרים מזמור שיר ליום השבת (תהילים צ״ב):')
         pushText(b, ps92.map((v) => cleanText(v)).join(' '), { alreadyClean: true })
+        pushKaddish(b, n, 'yatom')
         s5.push({ id: 'shir_dow_6', title: 'שיר של יום • שבת', cond: 'dow_6', blocks: b })
       }
     }
@@ -1031,15 +1219,13 @@ function buildAshkenaz() {
       const ld = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, LeDavid')
       for (const raw of ld) {
         const pl = stripNiqqudPlain(cleanText(raw))
-        if (/מנהג טוב/.test(pl)) continue
-        if (/יתגדל|בעלמא|יהא שמ|יהא שלמא|יתברך|לעלא|לעילא|עושה שלום|עשה שלום/.test(pl)) {
-          pushAytSplit(b, raw, { type: 'note' })
-        } else {
-          pushText(b, raw)
-        }
+        if (/מנהג טוב|יתגדל|בעלמא|יהא שמ|יהא שלמא|יתברך|לעלא|לעילא|עושה שלום|עשה שלום/.test(pl)) continue
+        pushText(b, raw)
       }
+      pushKaddish(b, n, 'yatom')
       s5.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
+    pushEinKeloheinuKetoret(s5, n)
     prayers.shacharit_5 = makePrayer('shacharit_5', n, 'שחרית ה׳ • תחנון וסיום', 'shacharit', s5)
   }
 
@@ -1050,13 +1236,11 @@ function buildAshkenaz() {
       const b = []
       const ma = loadRef('Siddur Ashkenaz, Weekday, Minchah, Ashrei')
       pushText(b, ma[0])
-      pushNote(b, 'חצי קדיש:')
-      for (let i = 2; i < ma.length; i++) {
-        pushAytSplit(b, ma[i], { type: 'note' })
-      }
+      pushKaddish(b, n, 'half')
       sm.push({ id: 'ashrei', title: 'אשרי', blocks: b })
     }
-    sm.push(...buildAshkenazAmidahSections('mincha'))
+    const am = buildAshkenazAmidahSections('mincha')
+    sm.push(...am.sections)
     {
       const b = []
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Minchah, Post Amidah, Tachanun, Nefilat Appayim'))
@@ -1065,7 +1249,9 @@ function buildAshkenaz() {
     }
     {
       const b = []
+      pushKaddish(b, n, 'shalem')
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Minchah, Concluding Prayers, Alenu'))
+      pushKaddish(b, n, 'yatom')
       sm.push({ id: 'aleinu', title: 'עלינו לשבח', blocks: b })
     }
     {
@@ -1073,7 +1259,7 @@ function buildAshkenaz() {
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, LeDavid').slice(1, 2))
       sm.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
-    prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm)
+    prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm, null, null, am.extras)
   }
 
   // --- arvit ---
@@ -1082,33 +1268,42 @@ function buildAshkenaz() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, Vehu Rachum'))
-      pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, Barchu'))
+      pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, Barchu'), { cond: 'minyan' })
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, Blessings of the Shema, First Blessing before Shema'))
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, Blessings of the Shema, Second Blessing before Shema'))
       sa.push({ id: 'barchot_shema', title: 'ברכו וברכות ק״ש', blocks: b })
     }
     {
       const b = []
-      pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, Blessings of the Shema, Shema'))
+      const ashMaSh = loadRef('Siddur Ashkenaz, Weekday, Maariv, Blessings of the Shema, Shema')
+      pushText(b, ashMaSh[1], { cond: '!minyan' })
+      pushSegments(b, ashMaSh.slice(2, 10))
+      pushNote(b, 'חזן: יְהֹוָה אֱלֹהֵיכֶם אֱמֶת.', { cond: 'minyan' })
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, Blessings of the Shema, First Blessing after Shema'))
       // Eretz Yisrael custom: Hashkiveinu directly without Baruch Hashem L'Olam / Yir'u Eineinu
       const hsh = loadRef('Siddur Ashkenaz, Weekday, Maariv, Blessings of the Shema, Second Blessing after Shema')
       pushText(b, hsh[1])
+      pushKaddish(b, n, 'half')
       sa.push({ id: 'shema_hashkiveinu', title: 'שמע והשכיבנו', blocks: b })
     }
-    sa.push(...buildAshkenazAmidahSections('maariv'))
+    const am = buildAshkenazAmidahSections('maariv')
+    sa.push(...am.sections)
     {
       const b = []
+      pushKaddish(b, n, 'half')
       const ksA = loadRef('Siddur Ashkenaz, Weekday, Maariv, Keri\'at Shema al Hamita')
       pushText(b, ksA[9]) // ויהי נעם
       pushText(b, ksA[10]) // יושב בסתר (תהלים צא)
       const uvaA = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Concluding Prayers, Uva Letzion')
       pushSegments(b, uvaA.slice(2, 9)) // ואתה קדוש .. קדוש ה' צבאות .. תורתינו
+      pushKaddish(b, n, 'shalem')
       sa.push({ id: 'vata_kadosh', title: 'ויהי נועם ואתה קדוש (מוצ״ש)', cond: 'motzaei_shabbat', blocks: b })
     }
     {
       const b = []
+      pushKaddish(b, n, 'shalem', '!motzaei_shabbat')
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Maariv, Alenu'))
+      pushKaddish(b, n, 'yatom')
       sa.push({ id: 'aleinu', title: 'עלינו לשבח', blocks: b })
     }
     {
@@ -1116,13 +1311,10 @@ function buildAshkenaz() {
       const ld = loadRef('Siddur Ashkenaz, Weekday, Maariv, LeDavid')
       for (const raw of ld) {
         const pl = stripNiqqudPlain(cleanText(raw))
-        if (/מנהג טוב/.test(pl)) continue
-        if (/יתגדל|בעלמא|יהא שמ|יהא שלמא|יתברך|לעלא|לעילא|עושה שלום|עשה שלום/.test(pl)) {
-          pushAytSplit(b, raw, { type: 'note' })
-        } else {
-          pushText(b, raw)
-        }
+        if (/מנהג טוב|יתגדל|בעלמא|יהא שמ|יהא שלמא|יתברך|לעלא|לעילא|עושה שלום|עשה שלום/.test(pl)) continue
+        pushText(b, raw)
       }
+      pushKaddish(b, n, 'yatom')
       sa.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     {
@@ -1134,7 +1326,7 @@ function buildAshkenaz() {
       pushSegments(b, om.slice(55))
       sa.push({ id: 'sefirat_haomer', title: 'ספירת העומר', cond: 'sefirat_haomer', blocks: b })
     }
-    prayers.arvit = makePrayer('arvit', n, 'תפילת ערבית', 'arvit', sa)
+    prayers.arvit = makePrayer('arvit', n, 'תפילת ערבית', 'arvit', sa, null, null, am.extras)
   }
 
   // --- hallel ---
@@ -1185,6 +1377,7 @@ function buildAshkenaz() {
       pushSegments(b, loadRef('Siddur Ashkenaz, Festivals, Rosh Chodesh, Hallel, Psalm 117'))
       pushSegments(b, loadRef('Siddur Ashkenaz, Festivals, Rosh Chodesh, Hallel, Psalm 118'))
       pushSegments(b, loadRef('Siddur Ashkenaz, Festivals, Rosh Chodesh, Hallel, Berakhah after the Hallel'))
+      pushKaddish(b, n, 'shalem')
       sh.push({ id: 'p117_118', title: 'תהילים קי״ז–קי״ח ויהללוך', blocks: b })
     }
     prayers.hallel = makePrayer('hallel', n, 'סדר הלל', 'festive', sh)
@@ -1193,6 +1386,7 @@ function buildAshkenaz() {
   // --- musaf_rc ---
   {
     const mr = []
+    const musafExtras = []
     const pre = 'Siddur Ashkenaz, Festivals, Rosh Chodesh, Musaf Amidah for Rosh Chodesh'
     {
       const b = []
@@ -1211,12 +1405,14 @@ function buildAshkenaz() {
       pushText(b, `${cleanText(gev[4])} ${cleanText(gev[5])}`, { alreadyClean: true })
 
       const ked = loadRef(`${pre}, Kedushah, Kedushat HaShem`)
-      // Chazan Kedusha (strip impossible AYT "הַמֶּלֶךְ" from Rosh Chodesh Musaf!)
+      // Chazan Kedusha (strip impossible AYT "הַמֶּלֶךְ" from Rosh Chodesh Musaf!) -> extracted to amidahExtras
+      const kb = []
       for (let i = 0; i <= 9; i++) {
         if (!ked[i]) continue
         const c = cleanText(String(ked[i]).replace(/<em[^>]*>[\s\S]*?<\/em>/gi, ''))
-        if (c) pushNote(b, c, { alreadyClean: true })
+        if (c) pushNote(kb, c, { cond: 'minyan', alreadyClean: true })
       }
+      musafExtras.push({ id: 'kedusha', title: 'קדושה (מוסף)', cond: 'minyan', blocks: kb })
       // Silent Musaf Holiness
       pushText(b, `${cleanText(ked[11])} ${cleanText(ked[12])}`, { alreadyClean: true })
       mr.push({ id: 'avot_kedusha', title: 'אבות, גבורות וקדושה', blocks: b })
@@ -1253,8 +1449,10 @@ function buildAshkenaz() {
 
       const hod = loadRef(`${pre}, Hodayah`)
       pushSegments(b, hod.slice(0, 3))
-      pushNote(b, 'מודים דרבנן בחזרת הש״ץ:')
-      pushNote(b, cleanText(hod[5]), { alreadyClean: true })
+      const mb = []
+      pushNote(mb, cleanText(hod[5]), { cond: 'minyan', alreadyClean: true })
+      musafExtras.push({ id: 'modim_derabbanan', title: 'מודים דרבנן', cond: 'minyan', blocks: mb })
+
       pushText(b, hod[8], { cond: 'chanukah', highlight: true, label: 'על הניסים (חנוכה)' })
       pushText(b, `${cleanText(hod[10])} ${cleanText(hod[11])} ${cleanText(hod[12])}`, {
         cond: 'chanukah',
@@ -1263,14 +1461,20 @@ function buildAshkenaz() {
       pushText(b, hod[14]) // וְעַל כֻּלָּם יִתְבָּרַךְ וְיִתְרוֹמַם
       pushSegments(b, hod.slice(15))
 
+      const bkMusaf = loadRef('Siddur Ashkenaz, Weekday, Shacharit, Amidah, Birkat Kohanim')
+      const bkb = []
+      pushSegments(bkb, bkMusaf, { type: 'note', cond: 'minyan', maxNoteLen: 500 })
+      musafExtras.push({ id: 'birkat_kohanim', title: 'ברכת כהנים (חזרת הש״ץ)', cond: 'minyan', blocks: bkb })
+
       const pc = loadRef(`${pre}, Peace`)
       pushText(b, `${cleanText(pc[0])} ${cleanText(pc[1])}`, { alreadyClean: true })
 
       const conc = loadRef(`${pre}, Passages Ending Amidah`)
       pushSegments(b, conc)
+      pushKaddish(b, n, 'shalem')
       mr.push({ id: 'avodah_shalom', title: 'רצה, מודים ושלום', blocks: b })
     }
-    prayers.musaf_rc = makePrayer('musaf_rc', n, 'מוסף לראש חודש', 'festive', mr)
+    prayers.musaf_rc = makePrayer('musaf_rc', n, 'מוסף לראש חודש', 'festive', mr, null, null, musafExtras)
   }
 
   // --- birkat_hamazon (Section 0 MUST be Zimun, Section 1 MUST be HaZan) ---
@@ -1484,7 +1688,13 @@ function buildSefard() {
   // Helper for Sefard Amidah segments (works on Shacharit, Mincha, Maariv Amidah arrays)
   function buildSefardAmidahSections(ref, mode) {
     const arr = loadRef(ref)
+    const shachArr = loadRef('Siddur Sefard, Weekday Shacharit, Amidah')
+    const sefardSickTxt = cleanText(shachArr[51])
     const secs = []
+    const extras = []
+    const kb = []
+    const mb = []
+    const bkb = []
 
     const sec1 = [] // Avot, Gevurot, Kedusha
     const sec2 = [] // Middle blessings
@@ -1518,7 +1728,7 @@ function buildSefard() {
       }
       if (/העונה לעמו ישראל בעת צרה/.test(plain)) continue
       if (/^אתה הוא יהוה האלהים הזן ומפרנס/.test(plain)) continue
-      if (/^יהי רצון מלפניך יהוה אלהי ואלהי אבותי שתשלח מהרה רפואה/.test(plain)) continue
+      if (/^יהי רצון מלפניך יהוה אלהי[^\n]*רפואה|^יהי רצון מלפניך יהוה אלהינו[^\n]*רפואה שלמה/.test(plain)) continue
 
       // Bare seasonal / holiday marker headings
       if (/^(?:בעשי"ת|בעשרת ימי תשובה|בימות החמה|בימות הגשמים):?$/.test(plain)) continue
@@ -1535,8 +1745,8 @@ function buildSefard() {
           pushText(sec1, cleaned, { cond: '!aseret_yemei_teshuva', alreadyClean: true })
         } else if (/^ברוך אתה יהוה המלך הקדוש/.test(plain)) {
           pushText(sec1, cleaned, { cond: 'aseret_yemei_teshuva', highlight: true, label: 'עשי״ת', alreadyClean: true })
-        } else if (/נקדש|קדוש קדוש|לעמתם|ברוך כבוד|ובדברי קדשך|ממקומך|ימלך יהוה/.test(plain)) {
-          if (mode !== 'maariv') pushNote(sec1, cleaned, { alreadyClean: true })
+        } else if (/נקדש|נקדישך|קדוש קדוש|לעמתם|ברוך כבוד|ובדברי קדשך|ממקומך|ימלך יהוה/.test(plain)) {
+          if (mode !== 'maariv') pushNote(kb, cleaned, { cond: 'minyan', alreadyClean: true })
         } else if (isWholeSmallHalacha(raw)) {
           continue
         } else {
@@ -1557,17 +1767,40 @@ function buildSefard() {
               alreadyClean: true
             })
           }
+        } else if (/^רפאנו יהוה ונרפא/.test(plain)) {
+          const kiIdx = cleaned.search(hebRe('כי אל מלך רופא'))
+          if (kiIdx > 0) {
+            pushText(sec2, cleaned.slice(0, kiIdx).trim(), { alreadyClean: true })
+            pushText(sec2, sefardSickTxt, {
+              cond: 'sick_prayer',
+              highlight: true,
+              label: 'תפילה על החולה',
+              alreadyClean: true
+            })
+            pushText(sec2, cleaned.slice(kiIdx).trim(), { alreadyClean: true })
+          } else {
+            pushText(sec2, cleaned, { alreadyClean: true })
+            pushText(sec2, sefardSickTxt, {
+              cond: 'sick_prayer',
+              highlight: true,
+              label: 'תפילה על החולה',
+              alreadyClean: true
+            })
+          }
         } else if (/^ברך עלינו/.test(plain) && mode === 'shacharit' && i + 5 < arr.length) {
           const summerWord = cleanText(arr[i + 2] || 'בְּרָכָה')
           const winterWord = cleanText(arr[i + 4] || 'טַל וּמָטָר לִבְרָכָה')
           const rest = cleanText(arr[i + 5])
-          pushText(sec2, `${cleaned} ${summerWord} ${rest}`, { cond: 'ten_beracha', alreadyClean: true })
-          pushText(sec2, `${cleaned} ${winterWord} ${rest}`, {
+          const prefix = cleaned.replace(new RegExp('\\s*' + hebRe('ותן').source + '$'), '').trim()
+          pushText(sec2, prefix, { inlineBreak: true, alreadyClean: true })
+          pushText(sec2, 'וְתֵן ' + summerWord, { cond: 'ten_beracha', inlineBreak: true, alreadyClean: true })
+          pushText(sec2, 'וְתֵן ' + winterWord, {
             cond: 'tal_umatar',
             highlight: true,
-            label: 'טל ומטר',
+            inlineBreak: true,
             alreadyClean: true
           })
+          pushText(sec2, rest, { alreadyClean: true })
           i += 5
         } else if (/^ברך עלינו/.test(plain)) {
           let j = i + 1
@@ -1586,13 +1819,16 @@ function buildSefard() {
             j++
           }
           if (restStr) {
-            pushText(sec2, `${cleaned} ${summerW} ${restStr}`, { cond: 'ten_beracha', alreadyClean: true })
-            pushText(sec2, `${cleaned} ${winterW} ${restStr}`, {
+            const prefix = cleaned.replace(new RegExp('\\s*' + hebRe('ותן').source + '$'), '').trim()
+            pushText(sec2, prefix, { inlineBreak: true, alreadyClean: true })
+            pushText(sec2, 'וְתֵן ' + summerW, { cond: 'ten_beracha', inlineBreak: true, alreadyClean: true })
+            pushText(sec2, 'וְתֵן ' + winterW, {
               cond: 'tal_umatar',
               highlight: true,
-              label: 'טל ומטר',
+              inlineBreak: true,
               alreadyClean: true
             })
+            pushText(sec2, restStr, { alreadyClean: true })
             i = j
           } else {
             pushText(sec2, cleaned, { alreadyClean: true })
@@ -1642,12 +1878,12 @@ function buildSefard() {
           pushText(sec3, cleaned, { cond: 'aseret_yemei_teshuva', highlight: true, label: 'עשי״ת', alreadyClean: true })
         } else if (/^אלהינו ואלהי אבותינו ברכנו בברכה|^יברכך|^יאר |^ישא |^אדיר במרום/.test(plain)) {
           if (mode === 'shacharit') {
-            pushNote(sec3, cleaned, { alreadyClean: true })
+            pushNote(bkb, cleaned, { cond: 'minyan', alreadyClean: true })
           } else if (mode === 'mincha') {
-            pushNote(sec3, cleaned, { cond: 'fast_day', alreadyClean: true })
+            pushNote(bkb, cleaned, { cond: 'minyan&fast_day', alreadyClean: true })
           }
         } else if (/^מודים אנחנו/.test(plain) && /אלהי כל בשר/.test(plain)) {
-          if (mode !== 'maariv') pushNote(sec3, cleaned, { alreadyClean: true })
+          if (mode !== 'maariv') pushNote(mb, cleaned, { cond: 'minyan', alreadyClean: true })
         } else if (/^עשה .*שלום/.test(plain)) {
           pushAytSplit(sec3, raw)
         } else if (/^ברכנו אבינו/.test(plain)) {
@@ -1664,10 +1900,29 @@ function buildSefard() {
       }
     }
 
+    if (kb.length > 0) extras.push({ id: 'kedusha', title: 'קדושה (חזרת הש״ץ)', cond: 'minyan', blocks: kb })
+    if (mb.length > 0) extras.push({ id: 'modim_derabbanan', title: 'מודים דרבנן', cond: 'minyan', blocks: mb })
+    if (bkb.length > 0) {
+      extras.push({
+        id: 'birkat_kohanim',
+        title: mode === 'mincha' ? 'ברכת כהנים (תענית)' : 'ברכת כהנים (חזרת הש״ץ)',
+        cond: mode === 'mincha' ? 'minyan&fast_day' : 'minyan',
+        blocks: bkb
+      })
+    }
+    if (sefardSickTxt) {
+      extras.push({
+        id: 'sick_prayer',
+        title: 'תפילה על החולה (רפאנו)',
+        cond: '!sick_prayer',
+        blocks: [{ type: 'text', text: sefardSickTxt }]
+      })
+    }
+
     secs.push({ id: 'avot_gevurot', title: 'אבות, גבורות וקדושה', blocks: sec1 })
     secs.push({ id: 'middle_berachot', title: 'ברכות אמצעיות', blocks: sec2 })
     secs.push({ id: 'avodah_hodayah', title: 'רצה, מודים ושלום', blocks: sec3 })
-    return secs
+    return { sections: secs, extras }
   }
 
   // --- shacharit_1 ---
@@ -1715,11 +1970,23 @@ function buildSefard() {
       pushText(b, mp[3], { cond: 'tachanun', highlight: true, label: 'רבונו של עולם (תחנון)' })
       pushSegments(b, mp.slice(4))
       const kb = loadRef('Siddur Sefard, Weekday Shacharit, Korbanot')
-      pushSegments(b, kb.slice(7, 24))
+      pushSegments(b, kb.slice(7, 10))
       pushText(b, kb[25], { cond: 'rosh_chodesh', highlight: true, label: 'מוסף ר״ח' })
+      s1.push({ id: 'korbanot', title: 'עקידה ופרשת התמיד', blocks: b })
+    }
+    {
+      const b = []
+      const kb = loadRef('Siddur Sefard, Weekday Shacharit, Korbanot')
+      pushSegments(b, kb.slice(10, 24))
+      s1.push({ id: 'pittum_haketoret', title: 'פיטום הקטורת', blocks: b })
+    }
+    {
+      const b = []
+      const kb = loadRef('Siddur Sefard, Weekday Shacharit, Korbanot')
       pushSegments(b, kb.slice(28))
       pushSegments(b, loadRef('Siddur Ashkenaz, Weekday, Shacharit, Preparatory Prayers, Korbanot, Baraita of Rabbi Yishmael'))
-      s1.push({ id: 'korbanot', title: 'עקידה, תמיד, איזהו מקומן וברייתא', blocks: b })
+      pushKaddish(b, n, 'derabbanan')
+      s1.push({ id: 'eizehu_mekoman', title: 'איזהו מקומן ורבי ישמעאל', blocks: b })
     }
     prayers.shacharit_1 = makePrayer('shacharit_1', n, 'שחרית א׳ • ברכות השחר', 'shacharit', s1, 'shacharit_2', 'פסוקי דזמרה')
   }
@@ -1759,9 +2026,7 @@ function buildSefard() {
       const yi = loadRef('Siddur Sefard, Weekday Shacharit, Yishtabach')
       pushText(b, yi[1])
       pushText(b, yi[3], { cond: 'aseret_yemei_teshuva', highlight: true, label: 'שיר המעלות (עשי״ת)' })
-      pushNote(b, 'חצי קדיש (במניין):')
-      pushSegments(b, yi.slice(5, 8), { type: 'note' })
-      pushAytSplit(b, yi[8], { type: 'note' })
+      pushKaddish(b, n, 'half')
       s2.push({ id: 'yishtabach', title: 'ישתבח', blocks: b })
     }
     prayers.shacharit_2 = makePrayer('shacharit_2', n, 'שחרית ב׳ • פסוקי דזמרה', 'shacharit', s2, 'shacharit_3', 'ק״ש וברכותיה')
@@ -1776,7 +2041,8 @@ function buildSefard() {
     const secSh = []
     const secEm = []
     let stage = 0
-    for (const raw of sh) {
+    for (let i = 0; i < sh.length; i++) {
+      const raw = sh[i]
       const cleaned = cleanText(raw)
       if (!cleaned) continue
       const plain = stripNiqqudPlain(cleaned)
@@ -1784,10 +2050,22 @@ function buildSefard() {
       else if (/^שמע ישראל|^אל מלך נאמן/.test(plain)) stage = 2
       else if (/^אמת ויציב|^ויציב/.test(plain)) stage = 3
       if (/^המנהג הפשוט|^המתפלל צריך|^יש להפסיק|^כשקורא/.test(plain)) continue
-      if (stage === 0) pushSegments(secB, [raw])
-      else if (stage === 1) pushSegments(secA, [raw])
-      else if (stage === 2) pushSegments(secSh, [raw])
-      else pushSegments(secEm, [raw])
+      if (stage === 0) {
+        if (i <= 4) pushSegments(secB, [raw], { cond: 'minyan' })
+        else pushSegments(secB, [raw])
+      } else if (stage === 1) {
+        pushSegments(secA, [raw])
+      } else if (stage === 2) {
+        if (/^אל מלך נאמן/.test(plain)) {
+          pushText(secSh, cleaned, { cond: '!minyan', alreadyClean: true })
+        } else if (/^יהוה אלהיכם אמת/.test(plain)) {
+          pushNote(secSh, 'חזן: יְהֹוָה אֱלֹהֵיכֶם אֱמֶת.', { cond: 'minyan' })
+        } else {
+          pushSegments(secSh, [raw])
+        }
+      } else {
+        pushSegments(secEm, [raw])
+      }
     }
     s3.push({ id: 'yotzer_or', title: 'ברכו ויוצר אור', blocks: secB })
     s3.push({ id: 'ahavat_olam', title: 'אהבת עולם', blocks: secA })
@@ -1797,15 +2075,19 @@ function buildSefard() {
   }
 
   // --- shacharit_4 ---
-  prayers.shacharit_4 = makePrayer(
-    'shacharit_4',
-    n,
-    'שחרית ד׳ • עמידה',
-    'shacharit',
-    buildSefardAmidahSections('Siddur Sefard, Weekday Shacharit, Amidah', 'shacharit'),
-    'shacharit_5',
-    'תחנון וסיום'
-  )
+  {
+    const am = buildSefardAmidahSections('Siddur Sefard, Weekday Shacharit, Amidah', 'shacharit')
+    prayers.shacharit_4 = makePrayer(
+      'shacharit_4',
+      n,
+      'שחרית ד׳ • עמידה',
+      'shacharit',
+      am.sections,
+      'shacharit_5',
+      'תחנון וסיום',
+      am.extras
+    )
+  }
 
   // --- shacharit_5 ---
   {
@@ -1817,26 +2099,25 @@ function buildSefard() {
       const mt = loadRef('Siddur Sefard, Weekday Shacharit, For Monday & Thursday')
       pushSegments(b, mt.slice(1, 20), { cond: 'tachanun_long', highlight: true, label: 'והוא רחום (שני וחמישי)' })
       pushSegments(b, mt.slice(20, 25), { cond: 'tachanun' })
-      pushNote(b, 'חצי קדיש (במניין):', { cond: 'tachanun' })
-      pushSegments(b, mt.slice(26, 29), { type: 'note', cond: 'tachanun' })
-      pushAytSplit(b, mt[29], { type: 'note', cond: 'tachanun' })
+      pushKaddish(b, n, 'half', 'tachanun')
       s5.push({ id: 'tachanun', title: 'תחנון ווידוי', cond: 'tachanun', blocks: b })
     }
     {
       const ash = loadRef('Siddur Sefard, Weekday Shacharit, Ashrei')
       {
         const b = []
+        pushKaddish(b, n, 'half', 'no_tachanun&!hallel_any')
         pushSegments(b, ash.slice(0, 1))
         pushSegments(b, ash.slice(3, 4), { cond: 'lamenatzeach' })
         pushSegments(b, ash.slice(5, 16))
+        pushKaddish(b, n, 'shalem')
         s5.push({ id: 'ashrei_uva', title: 'אשרי ובא לציון', blocks: b })
       }
       {
         const b = []
         const al = loadRef('Siddur Sefard, Weekday Shacharit, Aleinu')
         pushSegments(b, al.slice(1, 4))
-        pushNote(b, 'קדיש יתום (במניין):')
-        for (const s of al.slice(5, 9)) pushAytSplit(b, s, { type: 'note' })
+        pushKaddish(b, n, 'yatom')
         s5.push({ id: 'aleinu', title: 'עלינו לשבח', blocks: b })
       }
     }
@@ -1854,6 +2135,7 @@ function buildSefard() {
         const b = []
         pushSegments(b, song.slice(dc.start, dc.end))
         pushText(b, song[24])
+        pushKaddish(b, n, 'yatom')
         s5.push({ id: `shir_${dc.dow}`, title: dc.title, cond: dc.dow, blocks: b })
       }
       {
@@ -1861,6 +2143,7 @@ function buildSefard() {
         pushNote(b, 'בשבת אומרים מזמור שיר ליום השבת (תהילים צ״ב):')
         const ps92 = loadRef('Psalms 92')
         pushText(b, ps92.map((v) => cleanText(v)).join(' '), { alreadyClean: true })
+        pushKaddish(b, n, 'yatom')
         s5.push({ id: 'shir_dow_6', title: 'שיר של יום • שבת', cond: 'dow_6', blocks: b })
       }
     }
@@ -1872,8 +2155,10 @@ function buildSefard() {
     {
       const b = []
       pushSegments(b, loadRef('Siddur Sefard, Weekday Shacharit, L\'David Hashem').slice(1, 2))
+      pushKaddish(b, n, 'yatom')
       s5.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
+    pushEinKeloheinuKetoret(s5, n)
     prayers.shacharit_5 = makePrayer('shacharit_5', n, 'שחרית ה׳ • תחנון וסיום', 'shacharit', s5)
   }
 
@@ -1882,14 +2167,18 @@ function buildSefard() {
     const sm = []
     {
       const b = []
+      const mk = loadRef('Siddur Sefard, Weekday Mincha, Korbanot')
+      pushSegments(b, mk.slice(0, 22))
+      sm.push({ id: 'korbanot_mincha', title: 'קרבנות ופיטום הקטורת', blocks: b })
+    }
+    {
+      const b = []
       pushSegments(b, loadRef('Siddur Sefard, Weekday Shacharit, Ashrei').slice(0, 1))
-      const yi = loadRef('Siddur Sefard, Weekday Shacharit, Yishtabach')
-      pushNote(b, 'חצי קדיש (במניין):')
-      pushSegments(b, yi.slice(5, 8), { type: 'note' })
-      pushAytSplit(b, yi[8], { type: 'note' })
+      pushKaddish(b, n, 'half')
       sm.push({ id: 'ashrei', title: 'אשרי', blocks: b })
     }
-    sm.push(...buildSefardAmidahSections('Siddur Sefard, Weekday Mincha, Amidah', 'mincha'))
+    const am = buildSefardAmidahSections('Siddur Sefard, Weekday Mincha, Amidah', 'mincha')
+    sm.push(...am.sections)
     const mt = loadRef('Siddur Sefard, Weekday Mincha, Tachanun')
     {
       const b = []
@@ -1898,12 +2187,10 @@ function buildSefard() {
     }
     {
       const b = []
-      pushNote(b, 'קדיש שלם (במניין):')
-      for (const s of mt.slice(18, 24)) pushAytSplit(b, s, { type: 'note' })
+      pushKaddish(b, n, 'shalem')
       const al = loadRef('Siddur Sefard, Weekday Shacharit, Aleinu')
       pushSegments(b, al.slice(1, 4))
-      pushNote(b, 'קדיש יתום (במניין):')
-      for (const s of al.slice(5, 9)) pushAytSplit(b, s, { type: 'note' })
+      pushKaddish(b, n, 'yatom')
       sm.push({ id: 'aleinu', title: 'עלינו לשבח', blocks: b })
     }
     {
@@ -1911,7 +2198,7 @@ function buildSefard() {
       pushSegments(b, loadRef('Siddur Sefard, Weekday Shacharit, L\'David Hashem').slice(1, 2))
       sm.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
-    prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm)
+    prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm, null, null, am.extras)
   }
 
   // --- arvit ---
@@ -1920,35 +2207,50 @@ function buildSefard() {
     const sh = loadRef('Siddur Sefard, Weekday Maariv, The Shema')
     {
       const b = []
-      pushSegments(b, sh.slice(1, 8))
+      pushText(b, sh[1])
+      pushSegments(b, sh.slice(2, 6), { cond: 'minyan' })
+      pushSegments(b, sh.slice(6, 8))
       sa.push({ id: 'barchot_shema', title: 'והוא רחום, ברכו וברכות ק״ש', blocks: b })
     }
     {
       const b = []
       // Slice [8..26) stops cleanly after Hashkiveinu and OMITS diaspora Baruch Hashem L'Olam / Yir'u Eineinu ([26..28])!
-      pushSegments(b, sh.slice(8, 26))
+      for (let i = 8; i < 26; i++) {
+        const cleaned = cleanText(sh[i])
+        const plain = stripNiqqudPlain(cleaned)
+        if (/^אל מלך נאמן/.test(plain)) {
+          pushText(b, cleaned, { cond: '!minyan', alreadyClean: true })
+        } else if (/^יהוה אלהיכם אמת/.test(plain)) {
+          pushNote(b, 'חזן: יְהֹוָה אֱלֹהֵיכֶם אֱמֶת.', { cond: 'minyan' })
+        } else {
+          pushSegments(b, [sh[i]])
+        }
+      }
+      pushKaddish(b, n, 'half')
       sa.push({ id: 'shema_hashkiveinu', title: 'שמע והשכיבנו', blocks: b })
     }
-    sa.push(...buildSefardAmidahSections('Siddur Sefard, Weekday Maariv, Amidah', 'maariv'))
+    const am = buildSefardAmidahSections('Siddur Sefard, Weekday Maariv, Amidah', 'maariv')
+    sa.push(...am.sections)
     {
       const b = []
+      pushKaddish(b, n, 'half')
       const ms = loadRef('Siddur Sefard, Weekday Maariv, Motzaei Shabbat')
       pushSegments(b, ms.slice(3, 11))
-      pushNote(b, 'קדיש תתקבל (במניין):')
-      for (const s of ms.slice(11, 17)) pushAytSplit(b, s, { type: 'note' })
+      pushKaddish(b, n, 'shalem')
       sa.push({ id: 'vata_kadosh', title: 'ויהי נועם ואתה קדוש (מוצ״ש)', cond: 'motzaei_shabbat', blocks: b })
     }
     {
       const b = []
+      pushKaddish(b, n, 'shalem', '!motzaei_shabbat')
       const al = loadRef('Siddur Sefard, Weekday Shacharit, Aleinu')
       pushSegments(b, al.slice(1, 4))
-      pushNote(b, 'קדיש יתום (במניין):')
-      for (const s of al.slice(5, 9)) pushAytSplit(b, s, { type: 'note' })
+      pushKaddish(b, n, 'yatom')
       sa.push({ id: 'aleinu', title: 'עלינו לשבח', blocks: b })
     }
     {
       const b = []
       pushSegments(b, loadRef('Siddur Sefard, Weekday Shacharit, L\'David Hashem').slice(1, 2))
+      pushKaddish(b, n, 'yatom')
       sa.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
     {
@@ -1959,7 +2261,7 @@ function buildSefard() {
       pushSegments(b, om.slice(53, 65))
       sa.push({ id: 'sefirat_haomer', title: 'ספירת העומר', cond: 'sefirat_haomer', blocks: b })
     }
-    prayers.arvit = makePrayer('arvit', n, 'תפילת ערבית', 'arvit', sa)
+    prayers.arvit = makePrayer('arvit', n, 'תפילת ערבית', 'arvit', sa, null, null, am.extras)
   }
 
   // --- hallel ---
@@ -2003,6 +2305,7 @@ function buildSefard() {
           pushSegments(b, [hl[i]])
         }
       }
+      pushKaddish(b, n, 'shalem')
       sh.push({ id: 'p117_118', title: 'תהילים קי״ז–קי״ח ויהללוך', blocks: b })
     }
     prayers.hallel = makePrayer('hallel', n, 'סדר הלל', 'festive', sh)
@@ -2012,6 +2315,7 @@ function buildSefard() {
   {
     const mu = loadRef('Siddur Sefard, Rosh Chodesh, Mussaf')
     const mr = []
+    const musafExtras = []
     {
       const b = []
       pushSegments(b, mu.slice(2, 6))
@@ -2023,9 +2327,10 @@ function buildSefard() {
         alreadyClean: true
       })
       pushText(b, mu[7])
-      pushNote(b, 'בחזרת הש״ץ:')
-      pushNote(b, mu[9], { alreadyClean: false })
-      pushNote(b, mu[10], { alreadyClean: false })
+      const kb = []
+      pushNote(kb, mu[9], { cond: 'minyan', alreadyClean: false })
+      pushNote(kb, mu[10], { cond: 'minyan', alreadyClean: false })
+      musafExtras.push({ id: 'kedusha', title: 'קדושה (מוסף)', cond: 'minyan', blocks: kb })
       pushText(b, mu[11])
       mr.push({ id: 'avot_kedusha', title: 'אבות, גבורות וכתר', blocks: b })
     }
@@ -2049,11 +2354,18 @@ function buildSefard() {
     {
       const b = []
       pushSegments(b, mu.slice(16, 19))
-      pushNote(b, 'מודים דרבנן (בחזרת הש״ץ):')
-      pushNote(b, mu[20], { alreadyClean: false })
+      const mb = []
+      pushNote(mb, mu[20], { cond: 'minyan', alreadyClean: false })
+      musafExtras.push({ id: 'modim_derabbanan', title: 'מודים דרבנן', cond: 'minyan', blocks: mb })
       pushText(b, mu[22], { cond: 'chanukah', highlight: true, label: 'על הניסים (חנוכה)' })
       pushText(b, mu[23], { cond: 'chanukah' })
       pushSegments(b, mu.slice(24, 26))
+
+      const shachBk = loadRef('Siddur Sefard, Weekday Shacharit, Amidah').slice(108, 115)
+      const bkb = []
+      pushSegments(bkb, shachBk, { type: 'note', cond: 'minyan', maxNoteLen: 500 })
+      musafExtras.push({ id: 'birkat_kohanim', title: 'ברכת כהנים (חזרת הש״ץ)', cond: 'minyan', blocks: bkb })
+
       pushText(b, mu[27])
       pushText(b, mu[28])
       pushText(b, mu[29])
@@ -2065,9 +2377,10 @@ function buildSefard() {
       pushText(b, mu[36])
       pushText(b, mu[37])
       pushText(b, mu[38])
+      pushKaddish(b, n, 'shalem')
       mr.push({ id: 'avodah_shalom', title: 'רצה, מודים ושלום', blocks: b })
     }
-    prayers.musaf_rc = makePrayer('musaf_rc', n, 'מוסף לראש חודש', 'festive', mr)
+    prayers.musaf_rc = makePrayer('musaf_rc', n, 'מוסף לראש חודש', 'festive', mr, null, null, musafExtras)
   }
 
   // --- birkat_hamazon ---
@@ -2338,9 +2651,15 @@ function buildEdot() {
 
   function buildEdotAmidahSections(ref, mode) {
     const arr = loadRef(ref)
+    const edotSickTxt =
+      'יְהִי רָצוֹן מִלְּפָנֶיךָ יְהֹוָה אֱלֹהֵינוּ וֵאלֹהֵי אֲבוֹתֵינוּ שֶׁתִּשְׁלַח רְפוּאָה שְׁלֵמָה לַחוֹלֶה (פלוני/פלונית) בֶּן/בַּת (פלונית), רְפוּאַת הַנֶּפֶשׁ וּרְפוּאַת הַגּוּף, בְּתוֹךְ שְׁאָר חוֹלֵי עַמְּךָ יִשְׂרָאֵל בְּרַחֲמִים:'
     const sec1 = []
     const sec2 = []
     const sec3 = []
+    const extras = []
+    const kb = []
+    const mb = []
+    const bkb = []
     let phase = 1
     let seenShemaKolenu = false
 
@@ -2379,7 +2698,7 @@ function buildEdot() {
             alreadyClean: true
           })
         } else if (/נקדישך ונעריצך|כתר יתנו לך/.test(plain)) {
-          if (mode !== 'maariv') pushNote(sec1, cleaned, { alreadyClean: true })
+          if (mode !== 'maariv') pushNote(kb, cleaned, { cond: 'minyan', alreadyClean: true })
         } else if (ayt && (ayt.kind === 'edot_chatima' || ayt.kind === 'edot_insert')) {
           emitEdotAyt(sec1, ayt)
         } else if (/^זכרנו לחיים|^מי כמוך אב הרחמן/.test(plain)) {
@@ -2410,6 +2729,26 @@ function buildEdot() {
         } else if (/^עננו אבינו עננו/.test(plain)) {
           if (mode !== 'maariv') {
             pushText(sec2, cleaned, { cond: 'fast_day', highlight: true, label: 'עננו (תענית)', alreadyClean: true })
+          }
+        } else if (/^רפאנו יהוה ונרפא/.test(plain)) {
+          const kiIdx = cleaned.search(hebRe('כי אל רופא'))
+          if (kiIdx > 0) {
+            pushText(sec2, cleaned.slice(0, kiIdx).trim(), { alreadyClean: true })
+            pushText(sec2, edotSickTxt, {
+              cond: 'sick_prayer',
+              highlight: true,
+              label: 'תפילה על החולה',
+              alreadyClean: true
+            })
+            pushText(sec2, cleaned.slice(kiIdx).trim(), { alreadyClean: true })
+          } else {
+            pushText(sec2, cleaned, { alreadyClean: true })
+            pushText(sec2, edotSickTxt, {
+              cond: 'sick_prayer',
+              highlight: true,
+              label: 'תפילה על החולה',
+              alreadyClean: true
+            })
           }
         } else if (/^ברכנו יהוה אלהינו בכל מעשי ידינו/.test(plain)) {
           pushText(sec2, cleaned, { cond: 'ten_beracha', alreadyClean: true })
@@ -2464,10 +2803,10 @@ function buildEdot() {
         } else if (/^(?:בפורים אומרים:?\s*)?בימי מרדכי/.test(plain)) {
           pushText(sec3, cleaned.replace(/^בפורים אומרים:?\s*/, ''), { cond: 'purim', highlight: true, label: 'לפורים', alreadyClean: true })
         } else if (/^מודים דרבנן/.test(plain) || (/מודים אנחנו לך/.test(plain) && /אלהי כל בשר/.test(plain))) {
-          if (mode !== 'maariv') pushNote(sec3, cleaned, { alreadyClean: true })
-        } else if (/^אלהינו ואלהי אבותינו ברכנו|^יברכך|^יאר |^ישא |^רבון העולמים עשינו/.test(plain)) {
-          if (mode === 'shacharit') pushNote(sec3, cleaned, { alreadyClean: true })
-          else if (mode === 'mincha') pushNote(sec3, cleaned, { cond: 'fast_day', alreadyClean: true })
+          if (mode !== 'maariv') pushNote(mb, cleaned, { cond: 'minyan', alreadyClean: true })
+        } else if (/^אלהינו ואלהי אבותינו,?\s*ברכנו|^יברכך|^יאר |^ישא |^רבון העולמים עשינו/.test(plain)) {
+          if (mode === 'shacharit') pushNote(bkb, cleaned, { cond: 'minyan', alreadyClean: true })
+          else if (mode === 'mincha') pushNote(bkb, cleaned, { cond: 'minyan&fast_day', alreadyClean: true })
         } else if (/^ביום תענית יאמר/.test(plain)) {
           if (mode !== 'maariv') {
             pushText(sec3, cleaned.replace(/^ביום תענית יאמר\s*/, ''), {
@@ -2493,11 +2832,31 @@ function buildEdot() {
       }
     }
 
-    return [
-      { id: 'avot_gevurot', title: 'אבות, גבורות וקדושה', blocks: sec1 },
-      { id: 'middle_berachot', title: 'ברכות אמצעיות', blocks: sec2 },
-      { id: 'avodah_hodayah', title: 'רצה, מודים ושלום', blocks: sec3 }
-    ]
+    if (kb.length > 0) extras.push({ id: 'kedusha', title: 'קדושה (חזרת הש״ץ)', cond: 'minyan', blocks: kb })
+    if (mb.length > 0) extras.push({ id: 'modim_derabbanan', title: 'מודים דרבנן', cond: 'minyan', blocks: mb })
+    if (bkb.length > 0) {
+      extras.push({
+        id: 'birkat_kohanim',
+        title: mode === 'mincha' ? 'ברכת כהנים (תענית)' : 'ברכת כהנים (חזרת הש״ץ)',
+        cond: mode === 'mincha' ? 'minyan&fast_day' : 'minyan',
+        blocks: bkb
+      })
+    }
+    extras.push({
+      id: 'sick_prayer',
+      title: 'תפילה על החולה (רפאנו)',
+      cond: '!sick_prayer',
+      blocks: [{ type: 'text', text: edotSickTxt }]
+    })
+
+    return {
+      sections: [
+        { id: 'avot_gevurot', title: 'אבות, גבורות וקדושה', blocks: sec1 },
+        { id: 'middle_berachot', title: 'ברכות אמצעיות', blocks: sec2 },
+        { id: 'avodah_hodayah', title: 'רצה, מודים ושלום', blocks: sec3 }
+      ],
+      extras
+    }
   }
 
   // --- shacharit_1 ---
@@ -2560,12 +2919,22 @@ function buildEdot() {
       pushSegments(b, mp.slice(10, 12), { dropSmallNotes: true })
       pushSegments(b, mp.slice(13, 19), { dropSmallNotes: true })
       pushSegments(b, loadRef('Numbers 28:11-15'), { cond: 'rosh_chodesh', highlight: true, label: 'מוסף ר״ח' })
+      s1.push({ id: 'korbanot', title: 'עקידה ופרשת התמיד', blocks: b })
+    }
+    {
+      const b = []
       const inc = loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Incense Offering')
       pushSegments(b, inc.slice(1, 9), { dropSmallNotes: true })
       pushSegments(b, inc.slice(9, 16), { dropSmallNotes: true })
       pushText(b, cleanText(inc[17]).replace(/^בלחש:?\s*/, ''), { alreadyClean: true })
-      pushSegments(b, inc.slice(20, 31), { dropSmallNotes: true })
-      s1.push({ id: 'korbanot', title: 'עקידה, תמיד, קטורת וברייתא', blocks: b })
+      s1.push({ id: 'pittum_haketoret', title: 'פיטום הקטורת', blocks: b })
+    }
+    {
+      const b = []
+      const inc = loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Incense Offering')
+      pushSegments(b, inc.slice(18, 31), { dropSmallNotes: true })
+      pushKaddish(b, n, 'derabbanan')
+      s1.push({ id: 'eizehu_mekoman', title: 'איזהו מקומן ורבי ישמעאל', blocks: b })
     }
     prayers.shacharit_1 = makePrayer('shacharit_1', n, 'שחרית א׳ • ברכות השחר', 'shacharit', s1, 'shacharit_2', 'פסוקי דזמרה')
   }
@@ -2613,8 +2982,8 @@ function buildEdot() {
       const b = []
       pushText(b, pz[18])
       pushText(b, pz[20], { cond: 'aseret_yemei_teshuva', highlight: true, label: 'שיר המעלות (עשי״ת)' })
-      pushNote(b, 'חצי קדיש וברכו (במניין):')
-      pushSegments(b, pz.slice(22), { type: 'note' })
+      pushKaddish(b, n, 'half')
+      pushSegments(b, pz.slice(23), { type: 'note', cond: 'minyan' })
       s2.push({ id: 'yishtabach', title: 'ישתבח וברכו', blocks: b })
     }
     prayers.shacharit_2 = makePrayer('shacharit_2', n, 'שחרית ב׳ • פסוקי דזמרה', 'shacharit', s2, 'shacharit_3', 'ק״ש וברכותיה')
@@ -2629,6 +2998,7 @@ function buildEdot() {
     const secSh = []
     const secEm = []
     let stage = 0
+    let emittedElMelech = false
     for (let i = 1; i < sh.length; i++) {
       const raw = sh[i]
       const cleaned = cleanText(raw)
@@ -2637,14 +3007,19 @@ function buildEdot() {
       if (/^אהבת עולם/.test(plain)) stage = 1
       else if (/^שמע ישראל|^אל מלך נאמן/.test(plain)) stage = 2
       else if (/^ויציב(?=\s|,|$)|^אמת ויציב/.test(plain)) stage = 3
-      if (/^יהוה אלהיכם אמת$/.test(plain)) {
-        pushNote(secSh, `בחזרת הש״ץ: ${cleaned}`)
+      if (/^(?:וחוזר החזן:?\s*)?יהוה אלהיכם אמת$/.test(plain)) {
+        pushNote(secSh, 'חזן: יְהֹוָה אֱלֹהֵיכֶם אֱמֶת.', { cond: 'minyan' })
         continue
       }
       if (stage === 0) pushSegments(secB, [raw], { dropSmallNotes: true })
       else if (stage === 1) pushSegments(secA, [raw], { dropSmallNotes: true })
-      else if (stage === 2) pushSegments(secSh, [raw], { dropSmallNotes: true })
-      else pushSegments(secEm, [raw], { dropSmallNotes: true })
+      else if (stage === 2) {
+        if (!emittedElMelech && /^שמע ישראל/.test(plain)) {
+          emittedElMelech = true
+          pushText(secSh, 'אֵל מֶלֶךְ נֶאֱמָן:', { cond: '!minyan', alreadyClean: true })
+        }
+        pushSegments(secSh, [raw], { dropSmallNotes: true })
+      } else pushSegments(secEm, [raw], { dropSmallNotes: true })
     }
     s3.push({ id: 'yotzer_or', title: 'יוצר אור', blocks: secB })
     s3.push({ id: 'ahavat_olam', title: 'אהבת עולם', blocks: secA })
@@ -2654,15 +3029,19 @@ function buildEdot() {
   }
 
   // --- shacharit_4 ---
-  prayers.shacharit_4 = makePrayer(
-    'shacharit_4',
-    n,
-    'שחרית ד׳ • עמידה',
-    'shacharit',
-    buildEdotAmidahSections('Siddur Edot HaMizrach, Weekday Shacharit, Amida', 'shacharit'),
-    'shacharit_5',
-    'תחנון וסיום'
-  )
+  {
+    const am = buildEdotAmidahSections('Siddur Edot HaMizrach, Weekday Shacharit, Amida', 'shacharit')
+    prayers.shacharit_4 = makePrayer(
+      'shacharit_4',
+      n,
+      'שחרית ד׳ • עמידה',
+      'shacharit',
+      am.sections,
+      'shacharit_5',
+      'תחנון וסיום',
+      am.extras
+    )
+  }
 
   // --- shacharit_5 ---
   {
@@ -2670,21 +3049,20 @@ function buildEdot() {
     {
       const b = []
       const vd = loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Vidui')
-      pushSegments(b, vd.slice(1, 29), { cond: 'tachanun' })
-      pushSegments(b, vd.slice(29, 33), { cond: 'tachanun_long', highlight: true, label: 'שני וחמישי' })
-      pushNote(b, 'חצי קדיש (במניין):', { cond: 'tachanun' })
-      pushText(b, vd[33], { type: 'note', cond: 'tachanun' })
+      pushSegments(b, vd.slice(1, 10), { cond: 'tachanun' })
+      pushSegments(b, vd.slice(14, 33), { cond: 'tachanun_long', highlight: true, label: 'שני וחמישי' })
+      pushKaddish(b, n, 'half', 'tachanun')
       s5.push({ id: 'tachanun', title: 'וידוי ונפילת אפיים', cond: 'tachanun', blocks: b })
     }
     {
       const b = []
+      pushKaddish(b, n, 'half', 'no_tachanun&!hallel_any')
       const ash = loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Ashrei')
       pushSegments(b, ash.slice(1, 4))
       pushSegments(b, ash.slice(5), { cond: 'lamenatzeach' })
       const uv = loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Uva LeSion')
       pushSegments(b, uv.slice(1, 3))
-      pushNote(b, 'קדיש תתקבל (במניין):')
-      pushSegments(b, uv.slice(4, 8), { type: 'note' })
+      pushKaddish(b, n, 'shalem')
       s5.push({ id: 'ashrei_uva', title: 'אשרי ובא לציון', blocks: b })
     }
     {
@@ -2708,6 +3086,7 @@ function buildEdot() {
         const b = []
         pushSegments(b, song.slice(dc.start, dc.end))
         if (!dc.hasTail && hoshienuTail) pushText(b, hoshienuTail, { alreadyClean: true })
+        pushKaddish(b, n, 'yatom')
         s5.push({ id: `shir_${dc.dow}`, title: dc.title, cond: dc.dow, blocks: b })
       }
       {
@@ -2716,6 +3095,7 @@ function buildEdot() {
         const ps92 = loadRef('Psalms 92')
         pushText(b, ps92.map((v) => cleanText(v)).join(' '), { alreadyClean: true })
         if (hoshienuTail) pushText(b, hoshienuTail, { alreadyClean: true })
+        pushKaddish(b, n, 'yatom')
         s5.push({ id: 'shir_dow_6', title: 'שיר של יום • שבת', cond: 'dow_6', blocks: b })
       }
     }
@@ -2729,6 +3109,7 @@ function buildEdot() {
       pushText(b, loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Alenu')[5])
       s5.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
+    pushEinKeloheinuKetoret(s5, n)
     prayers.shacharit_5 = makePrayer('shacharit_5', n, 'שחרית ה׳ • תחנון וסיום', 'shacharit', s5)
   }
 
@@ -2739,9 +3120,11 @@ function buildEdot() {
       const b = []
       const off = loadRef('Siddur Edot HaMizrach, Weekday Mincha, Offerings')
       pushSegments(b, off.slice(2, 14), { dropSmallNotes: true })
+      pushKaddish(b, n, 'half')
       sm.push({ id: 'korbanot_ashrei', title: 'קטורת ואשרי', blocks: b })
     }
-    sm.push(...buildEdotAmidahSections('Siddur Edot HaMizrach, Weekday Mincha, Amida', 'mincha'))
+    const am = buildEdotAmidahSections('Siddur Edot HaMizrach, Weekday Mincha, Amida', 'mincha')
+    sm.push(...am.sections)
     const vid = loadRef('Siddur Edot HaMizrach, Weekday Mincha, Vidui')
     {
       const b = []
@@ -2750,13 +3133,11 @@ function buildEdot() {
     }
     {
       const b = []
-      pushNote(b, 'קדיש תתקבל (במניין):')
-      pushSegments(b, vid.slice(11, 15), { type: 'note' })
+      pushKaddish(b, n, 'shalem')
       pushText(b, vid[16], { cond: '!erev_shabbat&!fast_day' })
       pushText(b, vid[18], { cond: 'erev_shabbat', highlight: true, label: 'ערב שבת' })
       pushText(b, vid[20], { cond: 'fast_day', highlight: true, label: 'תענית' })
-      pushNote(b, 'קדיש יהא שלמא (במניין):')
-      pushSegments(b, vid.slice(22, 24), { type: 'note' })
+      pushKaddish(b, n, 'yatom')
       sm.push({ id: 'kaddish_mizmor', title: 'קדיש ומזמור של יום', blocks: b })
     }
     {
@@ -2769,7 +3150,7 @@ function buildEdot() {
       pushText(b, loadRef('Siddur Edot HaMizrach, Weekday Shacharit, Alenu')[5])
       sm.push({ id: 'ledavid', title: 'לדוד יי אורי', cond: 'ledavid_elul', blocks: b })
     }
-    prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm)
+    prayers.mincha = makePrayer('mincha', n, 'תפילת מנחה', 'mincha', sm, null, null, am.extras)
   }
 
   // --- arvit ---
@@ -2779,10 +3160,9 @@ function buildEdot() {
       const b = []
       const bar = loadRef('Siddur Edot HaMizrach, Weekday Arvit, Barchu')
       pushText(b, bar[4])
-      pushNote(b, 'חצי קדיש (במניין):')
-      pushText(b, bar[6], { type: 'note' })
+      pushKaddish(b, n, 'half')
       pushText(b, bar[7])
-      pushSegments(b, bar.slice(8, 11), { type: 'note' })
+      pushSegments(b, bar.slice(8, 11), { type: 'note', cond: 'minyan' })
       const sh = loadRef('Siddur Edot HaMizrach, Weekday Arvit, The Shema')
       pushSegments(b, sh.slice(1, 3), { dropSmallNotes: true })
       sa.push({ id: 'barchot_shema', title: 'והוא רחום, ברכו וברכות ק״ש', blocks: b })
@@ -2790,25 +3170,38 @@ function buildEdot() {
     {
       const b = []
       const sh = loadRef('Siddur Edot HaMizrach, Weekday Arvit, The Shema')
+      pushText(b, 'אֵל מֶלֶךְ נֶאֱמָן:', { cond: '!minyan', alreadyClean: true })
       pushText(b, sh[4])
       pushText(b, cleanText(sh[5]).replace(/^בלחש:?\s*/, ''), { alreadyClean: true })
-      pushSegments(b, sh.slice(6, 11), { dropSmallNotes: true })
+      pushSegments(b, sh.slice(6, 8), { dropSmallNotes: true })
+      const sh8Clean = cleanText(sh[8])
+      const chazanIdx = sh8Clean.search(/\s*וחוזר החזן:/)
+      if (chazanIdx > 0) {
+        pushText(b, sh8Clean.slice(0, chazanIdx).trim(), { alreadyClean: true })
+        pushNote(b, 'חזן: יְהֹוָה אֱלֹהֵיכֶם אֱמֶת.', { cond: 'minyan' })
+      } else {
+        pushText(b, sh8Clean, { alreadyClean: true })
+      }
+      pushSegments(b, sh.slice(9, 11), { dropSmallNotes: true })
+      pushKaddish(b, n, 'half')
       sa.push({ id: 'shema_hashkiveinu', title: 'שמע והשכיבנו', blocks: b })
     }
-    sa.push(...buildEdotAmidahSections('Siddur Edot HaMizrach, Weekday Arvit, Amidah', 'maariv'))
+    const am = buildEdotAmidahSections('Siddur Edot HaMizrach, Weekday Arvit, Amidah', 'maariv')
+    sa.push(...am.sections)
     const arAm = loadRef('Siddur Edot HaMizrach, Weekday Arvit, Amidah')
     {
       const b = []
+      pushKaddish(b, n, 'half')
       pushSegments(b, arAm.slice(57, 61))
-      pushNote(b, 'קדיש תתקבל (במניין):')
-      pushSegments(b, arAm.slice(62, 66), { type: 'note' })
+      pushKaddish(b, n, 'shalem')
       sa.push({ id: 'vata_kadosh', title: 'ויהי נועם ואתה קדוש (מוצ״ש)', cond: 'motzaei_shabbat', blocks: b })
     }
     {
       const b = []
+      pushKaddish(b, n, 'shalem', '!motzaei_shabbat')
       pushText(b, arAm[66])
-      pushNote(b, 'קדיש יהא שלמא וברכו (במניין):')
-      pushSegments(b, arAm.slice(68, 73), { type: 'note' })
+      pushKaddish(b, n, 'yatom')
+      pushSegments(b, arAm.slice(70, 73), { type: 'note', cond: 'minyan' })
       pushSegments(b, loadRef('Siddur Edot HaMizrach, Weekday Arvit, Alenu').slice(1, 5))
       sa.push({ id: 'aleinu', title: 'שיר למעלות ועלינו לשבח', blocks: b })
     }
@@ -2835,7 +3228,7 @@ function buildEdot() {
       pushText(b, cleanText(om[160]).replace(/^ואומר בלחש:?\s*/, ''), { alreadyClean: true })
       sa.push({ id: 'sefirat_haomer', title: 'ספירת העומר', cond: 'sefirat_haomer', blocks: b })
     }
-    prayers.arvit = makePrayer('arvit', n, 'תפילת ערבית', 'arvit', sa)
+    prayers.arvit = makePrayer('arvit', n, 'תפילת ערבית', 'arvit', sa, null, null, am.extras)
   }
 
   // --- hallel ---
@@ -2886,6 +3279,7 @@ function buildEdot() {
       } else {
         pushText(b, hl24, { alreadyClean: true })
       }
+      pushKaddish(b, n, 'shalem')
       sh.push({ id: 'p117_118', title: 'תהילים קי״ז–קי״ח ויהללוך', blocks: b })
     }
     prayers.hallel = makePrayer('hallel', n, 'סדר הלל', 'festive', sh)
@@ -2895,6 +3289,7 @@ function buildEdot() {
   {
     const mu = loadRef('Siddur Edot HaMizrach, Rosh Hodesh, Mussaf')
     const mr = []
+    const musafExtras = []
     {
       const b = []
       pushSegments(b, mu.slice(2, 5))
@@ -2906,8 +3301,9 @@ function buildEdot() {
         alreadyClean: true
       })
       pushText(b, mu[6])
-      pushNote(b, 'בחזרת הש״ץ:')
-      pushNote(b, mu[7], { alreadyClean: false })
+      const kb = []
+      pushNote(kb, mu[7], { cond: 'minyan', alreadyClean: false })
+      musafExtras.push({ id: 'kedusha', title: 'קדושה (מוסף)', cond: 'minyan', blocks: kb })
       pushText(b, mu[8])
       mr.push({ id: 'avot_kedusha', title: 'אבות, גבורות וכתר', blocks: b })
     }
@@ -2932,11 +3328,17 @@ function buildEdot() {
       const b = []
       pushText(b, mu[13])
       pushText(b, mu[15])
-      pushNote(b, 'מודים דרבנן (בחזרת הש״ץ):')
-      pushNote(b, mu[16], { alreadyClean: false })
+      const mb = []
+      pushNote(mb, mu[16], { cond: 'minyan', alreadyClean: false })
+      musafExtras.push({ id: 'modim_derabbanan', title: 'מודים דרבנן', cond: 'minyan', blocks: mb })
       pushText(b, mu[18], { cond: 'chanukah', highlight: true, label: 'על הניסים (חנוכה)' })
       pushText(b, mu[19], { cond: 'chanukah' })
       pushText(b, mu[20])
+
+      const bkb = []
+      pushSegments(bkb, mu.slice(24, 34), { type: 'note', cond: 'minyan', maxNoteLen: 500 })
+      musafExtras.push({ id: 'birkat_kohanim', title: 'ברכת כהנים (חזרת הש״ץ)', cond: 'minyan', blocks: bkb })
+
       pushText(b, cleanText(mu[34]).replace(/\s*אָ?מֵן:?\s*$/, ''), { alreadyClean: true })
       pushText(b, mu[35])
       pushText(b, mu[36])
@@ -2944,11 +3346,10 @@ function buildEdot() {
       pushText(b, mu[39])
       pushText(b, mu[40])
       pushText(b, mu[42])
-      pushNote(b, 'קדיש תתקבל (במניין):')
-      pushSegments(b, mu.slice(44, 47), { type: 'note' })
+      pushKaddish(b, n, 'shalem')
       mr.push({ id: 'avodah_shalom', title: 'רצה, מודים ושלום', blocks: b })
     }
-    prayers.musaf_rc = makePrayer('musaf_rc', n, 'מוסף לראש חודש', 'festive', mr)
+    prayers.musaf_rc = makePrayer('musaf_rc', n, 'מוסף לראש חודש', 'festive', mr, null, null, musafExtras)
   }
 
   // --- birkat_hamazon ---
@@ -3168,7 +3569,8 @@ function main() {
       if (!prayer.sections || prayer.sections.length === 0) {
         throw new Error(`Empty sections in ${nusach}/${id}`)
       }
-      for (const sec of prayer.sections) {
+      const allGroups = [...prayer.sections, ...(prayer.amidahExtras || [])]
+      for (const sec of allGroups) {
         if (!sec.blocks || sec.blocks.length === 0) {
           throw new Error(`Empty blocks in ${nusach}/${id} section ${sec.id}`)
         }

@@ -254,6 +254,9 @@ export function getSiddurContext(gDate, overrideMode, options) {
   const opts = options || {}
   const prayerId = opts.prayerId || ''
   const isEveningRollover = Boolean(opts.afterShkiah)
+  const purimDay = opts.purimDay === '15' || opts.purimDay === 'both' ? opts.purimDay : '14'
+  const inMinyan = typeof opts.minyan === 'boolean' ? opts.minyan : true
+  const sickPrayer = Boolean(opts.sickPrayer)
 
   const rawDow =
     typeof gDate.dayOfWeek === 'number'
@@ -302,6 +305,9 @@ export function getSiddurContext(gDate, overrideMode, options) {
     isEveningRollover,
     motzaei_shabbat: rawDow === 6 && isEveningRollover,
     overrideMode: mode,
+    purimDay,
+    minyan: inMinyan,
+    sick_prayer: sickPrayer,
     weekday: false,
     festive: false,
     shabbat: false,
@@ -478,8 +484,10 @@ export function getSiddurContext(gDate, overrideMode, options) {
   const isChanukah = (m === 9 && d >= 25) || (m === 10 && d <= tevetEndDay)
 
   const purimMonth = hDate.isLeap ? 13 : 12
-  const isPurim = m === purimMonth && d === 14
-  const isShushanPurim = m === purimMonth && d === 15
+  const isAdar14 = m === purimMonth && d === 14
+  const isAdar15 = m === purimMonth && d === 15
+  const isPurim = purimDay === '15' ? isAdar15 : purimDay === 'both' ? (isAdar14 || isAdar15) : isAdar14
+  const isShushanPurim = isAdar15
 
   const isAseret = m === 7 && d >= 1 && d <= 10
 
@@ -536,8 +544,8 @@ export function getSiddurContext(gDate, overrideMode, options) {
     isYomTov ||
     isRoshChodesh ||
     isChanukah ||
-    isPurim ||
-    isShushanPurim ||
+    isAdar14 ||
+    isAdar15 ||
     m === 1 ||
     (m === 2 && (d === 14 || d === 18)) ||
     (m === 3 && d <= 12) ||
@@ -561,8 +569,8 @@ export function getSiddurContext(gDate, overrideMode, options) {
     !isYomTov &&
     !isRoshChodesh &&
     !isChanukah &&
-    !isPurim &&
-    !isShushanPurim &&
+    !isAdar14 &&
+    !isAdar15 &&
     !isCholHaMoedPesach &&
     !isCholHaMoedSukkot &&
     !isTishaBav &&
@@ -650,8 +658,10 @@ export function getSiddurContext(gDate, overrideMode, options) {
   else if (isSheminiAtzeret) ctx.badges.push('שמיני עצרת • הלל שלם • יעלה ויבוא')
   else if (isPesach) ctx.badges.push('פסח • הלל • יעלה ויבוא')
   else if (isShavuot) ctx.badges.push('שבועות • הלל שלם • יעלה ויבוא')
-  if (isPurim) ctx.badges.push('פורים • על הנסים')
-  else if (isShushanPurim) ctx.badges.push('שושן פורים • א״א תחנון')
+  if (isPurim && isAdar15) ctx.badges.push('שושן פורים • על הנסים')
+  else if (isPurim) ctx.badges.push('פורים • על הנסים')
+  else if (isAdar15) ctx.badges.push('שושן פורים • א״א תחנון')
+  else if (isAdar14) ctx.badges.push('פורים דפרזים • א״א תחנון')
   if (isAseret && !isRoshHashanah && !isYomKippur) {
     ctx.badges.push('עשרת ימי תשובה')
   }

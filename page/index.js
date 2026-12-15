@@ -14,15 +14,7 @@ import { NUSACH_LABELS } from '../utils/prayer-loader'
 import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings } from '../utils/settings'
-
-const COLOR_BG = 0x000000
-const COLOR_TEXT = 0xffffff
-const COLOR_MUTED = 0x999999
-const COLOR_GOLD = 0xffc857
-const COLOR_GOLD_BTN = 0xd49b2a
-const COLOR_GOLD_PRESS = 0xa6781e
-const COLOR_BTN = 0x222222
-const COLOR_BTN_PRESS = 0x383838
+import { getTheme } from '../utils/theme'
 
 function readWatchDateTime() {
   try {
@@ -63,26 +55,36 @@ function uiLabel(str, settings, maxChars) {
   return str
 }
 
-function makeButton(opts, fontProp) {
+function makeButton(opts, fontProp, drawQueue) {
   if (fontProp) opts.font = fontProp
+  if (Array.isArray(drawQueue)) {
+    drawQueue.push(() => createWidget(widget.BUTTON, opts))
+    return null
+  }
   return createWidget(widget.BUTTON, opts)
 }
 
 Page({
   build() {
     const settings = loadSettings()
+    const theme = getTheme(settings.theme)
     const clock = readWatchDateTime()
     const city = getCityCoords(settings)
     const tzOffset = getTzOffsetHours(clock, clock)
     const zmanim = computeZmanim(clock, city.lat, city.lon, tzOffset)
     const rec = getSmartPrayerRecommendation(clock.nowMinutes, zmanim)
     const ctx = getSiddurContext(clock, settings.override, {
-      afterShkiah: rec.isAfterShkiah
+      afterShkiah: rec.isAfterShkiah,
+      purimDay: settings.purimDay,
+      minyan: settings.minyan,
+      sickPrayer: settings.sickPrayer
     })
     const fontProp = getFontAssetPath(settings.font)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
-    createWidget(widget.PAGE_SCROLLBAR, {})
+
+    const drawQueue = []
+    drawQueue.push(() => createWidget(widget.PAGE_SCROLLBAR, {}))
 
     // Hebrew date header (narrower width for top bezel of 480x480 screen)
     const dateProps = {
@@ -90,7 +92,7 @@ Page({
       y: px(40),
       w: px(328),
       h: px(32),
-      color: COLOR_MUTED,
+      color: theme.muted,
       text_size: px(23),
       align_h: align.CENTER_H,
       align_v: align.CENTER_V,
@@ -98,9 +100,9 @@ Page({
       text: uiLabel(ctx.displayDateStr, settings, 26)
     }
     if (fontProp) dateProps.font = fontProp
-    createWidget(widget.TEXT, dateProps)
+    drawQueue.push(() => createWidget(widget.TEXT, dateProps))
 
-    // Gold status line: active halachic badge or next Zman
+    // Accent status line: active halachic badge or next Zman
     let statusStr = NUSACH_LABELS[settings.nusach] || 'אשכנז'
     if (ctx.badges.length > 0) {
       statusStr = ctx.badges[0]
@@ -113,7 +115,7 @@ Page({
       y: px(74),
       w: px(352),
       h: px(30),
-      color: COLOR_GOLD,
+      color: theme.accent,
       text_size: px(22),
       align_h: align.CENTER_H,
       align_v: align.CENTER_V,
@@ -121,7 +123,7 @@ Page({
       text: uiLabel(statusStr, settings, 28)
     }
     if (fontProp) statusProps.font = fontProp
-    createWidget(widget.TEXT, statusProps)
+    drawQueue.push(() => createWidget(widget.TEXT, statusProps))
 
     let cursorY = 114
 
@@ -133,9 +135,9 @@ Page({
         w: px(368),
         h: px(82),
         radius: px(41),
-        normal_color: COLOR_GOLD_BTN,
-        press_color: COLOR_GOLD_PRESS,
-        color: 0x000000,
+        normal_color: theme.accentBtn,
+        press_color: theme.accentPress,
+        color: theme.accentBtnText,
         text_size: px(34),
         text: uiLabel(rec.heroTitle, settings, 16),
         click_func: () => {
@@ -145,7 +147,8 @@ Page({
           })
         }
       },
-      fontProp
+      fontProp,
+      drawQueue
     )
     cursorY += 94
 
@@ -153,14 +156,15 @@ Page({
     const dateKey = `${clock.year}-${clock.month}-${clock.day}`
     const bm = settings.bookmark
     if (bm && bm.prayerId && bm.dateKey === dateKey && bm.scrollY >= 80) {
-      createWidget(widget.FILL_RECT, {
+      const bmBorderProps = {
         x: px(54),
         y: px(cursorY - 2),
         w: px(372),
         h: px(68),
         radius: px(34),
-        color: COLOR_GOLD_BTN
-      })
+        color: theme.accentBtn
+      }
+      drawQueue.push(() => createWidget(widget.FILL_RECT, bmBorderProps))
       const bmLabel = bm.sectionTitle
         ? `המשך: ${bm.title} • ${bm.sectionTitle}`
         : `המשך: ${bm.title}`
@@ -171,9 +175,9 @@ Page({
           w: px(368),
           h: px(64),
           radius: px(32),
-          normal_color: 0x161208,
-          press_color: 0x2b2310,
-          color: COLOR_GOLD,
+          normal_color: theme.cardBg,
+          press_color: theme.cardPress,
+          color: theme.accent,
           text_size: px(22),
           text: uiLabel(bmLabel, settings, 28),
           click_func: () => {
@@ -186,7 +190,8 @@ Page({
             })
           }
         },
-        fontProp
+        fontProp,
+        drawQueue
       )
       cursorY += 76
     }
@@ -201,9 +206,9 @@ Page({
           w: px(178),
           h: px(64),
           radius: px(32),
-          normal_color: COLOR_BTN,
-          press_color: COLOR_BTN_PRESS,
-          color: COLOR_GOLD,
+          normal_color: theme.btn,
+          press_color: theme.btnPress,
+          color: theme.accent,
           text_size: px(24),
           text: uiLabel(hallelLabel, settings, 14),
           click_func: () => {
@@ -213,7 +218,8 @@ Page({
             })
           }
         },
-        fontProp
+        fontProp,
+        drawQueue
       )
       makeButton(
         {
@@ -222,9 +228,9 @@ Page({
           w: px(178),
           h: px(64),
           radius: px(32),
-          normal_color: COLOR_BTN,
-          press_color: COLOR_BTN_PRESS,
-          color: COLOR_GOLD,
+          normal_color: theme.btn,
+          press_color: theme.btnPress,
+          color: theme.accent,
           text_size: px(24),
           text: uiLabel('• מוסף ר״ח', settings, 14),
           click_func: () => {
@@ -234,7 +240,8 @@ Page({
             })
           }
         },
-        fontProp
+        fontProp,
+        drawQueue
       )
       cursorY += 76
     } else if (ctx.hallel_any || ctx.musaf_rc) {
@@ -251,9 +258,9 @@ Page({
           w: px(368),
           h: px(64),
           radius: px(32),
-          normal_color: COLOR_BTN,
-          press_color: COLOR_BTN_PRESS,
-          color: COLOR_GOLD,
+          normal_color: theme.btn,
+          press_color: theme.btnPress,
+          color: theme.accent,
           text_size: px(26),
           text: uiLabel(spLabel, settings, 22),
           click_func: () => {
@@ -263,7 +270,8 @@ Page({
             })
           }
         },
-        fontProp
+        fontProp,
+        drawQueue
       )
       cursorY += 76
     }
@@ -278,9 +286,9 @@ Page({
         w: px(178),
         h: px(68),
         radius: px(34),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_TEXT,
+        normal_color: theme.btn,
+        press_color: theme.btnPress,
+        color: theme.text,
         text_size: px(27),
         text: uiLabel(pRight.title, settings, 14),
         click_func: () => {
@@ -290,7 +298,8 @@ Page({
           })
         }
       },
-      fontProp
+      fontProp,
+      drawQueue
     )
     makeButton(
       {
@@ -299,9 +308,9 @@ Page({
         w: px(178),
         h: px(68),
         radius: px(34),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_TEXT,
+        normal_color: theme.btn,
+        press_color: theme.btnPress,
+        color: theme.text,
         text_size: px(27),
         text: uiLabel(pLeft.title, settings, 14),
         click_func: () => {
@@ -311,7 +320,8 @@ Page({
           })
         }
       },
-      fontProp
+      fontProp,
+      drawQueue
     )
     cursorY += 80
 
@@ -323,9 +333,9 @@ Page({
         w: px(178),
         h: px(66),
         radius: px(33),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_TEXT,
+        normal_color: theme.btn,
+        press_color: theme.btnPress,
+        color: theme.text,
         text_size: px(24),
         text: uiLabel('ברכת המזון', settings, 14),
         click_func: () => {
@@ -335,7 +345,8 @@ Page({
           })
         }
       },
-      fontProp
+      fontProp,
+      drawQueue
     )
     makeButton(
       {
@@ -344,58 +355,39 @@ Page({
         w: px(178),
         h: px(66),
         radius: px(33),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_TEXT,
+        normal_color: theme.btn,
+        press_color: theme.btnPress,
+        color: theme.text,
         text_size: px(24),
         text: uiLabel('ברכות ותפילות', settings, 16),
         click_func: () => {
           push({ url: 'page/prayers' })
         }
       },
-      fontProp
+      fontProp,
+      drawQueue
     )
     cursorY += 78
 
-    // Row 3: Zmanim | Hallel & Musaf / Chapters
+    // Row 3: Zmanim (centered/widened)
     makeButton(
       {
-        x: px(246),
+        x: px(44),
         y: px(cursorY),
-        w: px(178),
+        w: px(392),
         h: px(66),
         radius: px(33),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_TEXT,
+        normal_color: theme.btn,
+        press_color: theme.btnPress,
+        color: theme.text,
         text_size: px(24),
-        text: uiLabel('זמני היום', settings, 14),
+        text: uiLabel('זמני היום', settings, 18),
         click_func: () => {
           push({ url: 'page/zmanim' })
         }
       },
-      fontProp
-    )
-    makeButton(
-      {
-        x: px(56),
-        y: px(cursorY),
-        w: px(178),
-        h: px(66),
-        radius: px(33),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_TEXT,
-        text_size: px(24),
-        text: uiLabel('הלל ומוסף', settings, 14),
-        click_func: () => {
-          push({
-            url: 'page/prayers',
-            params: JSON.stringify({ filter: 'festive' })
-          })
-        }
-      },
-      fontProp
+      fontProp,
+      drawQueue
     )
     cursorY += 78
 
@@ -408,18 +400,33 @@ Page({
         w: px(336),
         h: px(64),
         radius: px(32),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: COLOR_MUTED,
+        normal_color: theme.btn,
+        press_color: theme.btnPress,
+        color: theme.muted,
         text_size: px(24),
         text: uiLabel(`הגדרות • ${nusachName}`, settings, 24),
         click_func: () => {
           push({ url: 'page/settings' })
         }
       },
-      fontProp
+      fontProp,
+      drawQueue
     )
     cursorY += 64
+
+    if (theme.isLight) {
+      createWidget(widget.FILL_RECT, {
+        x: 0,
+        y: px(-480),
+        w: px(480),
+        h: px(cursorY + 600),
+        color: theme.bg
+      })
+    }
+
+    for (let d = 0; d < drawQueue.length; d++) {
+      drawQueue[d]()
+    }
 
     // Bottom circular bezel spacer
     createWidget(widget.FILL_RECT, {
@@ -427,7 +434,7 @@ Page({
       y: px(cursorY),
       w: px(80),
       h: px(96),
-      color: COLOR_BG
+      color: theme.bg
     })
   }
 })

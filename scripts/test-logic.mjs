@@ -33,6 +33,7 @@ import {
 } from '../utils/text-format.js'
 import { FONT_LIST, FONT_CONFIGS, getFontAssetPath } from '../utils/fonts.js'
 import { readTextFromFs } from '../utils/fs-reader.js'
+import { APP_VERSION, THEME_LIST, getTheme } from '../utils/theme.js'
 import {
   CITIES,
   isIsraelDST,
@@ -351,6 +352,50 @@ function testHalachicRules() {
   assert.equal(isBlockActive({ cond: '!shabbat' }, { shabbat: false }), true)
   assert.equal(isBlockActive({ cond: 'dow_3' }, getSiddurContext({ year: 2026, month: 12, day: 9, dayOfWeek: 3 }, 'auto')), true)
 
+  // 2n. purimDay ('14' | '15' | 'both'), minyan, sickPrayer, getTheme & version sync
+  const adar14 = findHebrewDate(12, 14, 2026, 2026)
+  const adar15 = findHebrewDate(12, 15, 2026, 2026)
+
+  const p14_14 = getSiddurContext(adar14.g, 'auto', { purimDay: '14' })
+  const p14_15 = getSiddurContext(adar15.g, 'auto', { purimDay: '14' })
+  assert.equal(p14_14.purim, true)
+  assert.equal(p14_15.purim, false)
+  assert.equal(p14_15.shushan_purim, true)
+  assert.equal(p14_15.no_tachanun, true)
+  assert.equal(p14_15.lamenatzeach, false)
+
+  const p15_14 = getSiddurContext(adar14.g, 'auto', { purimDay: '15' })
+  const p15_15 = getSiddurContext(adar15.g, 'auto', { purimDay: '15' })
+  assert.equal(p15_14.purim, false)
+  assert.equal(p15_14.no_tachanun, true)
+  assert.equal(p15_14.lamenatzeach, false)
+  assert.equal(p15_15.purim, true)
+  assert.equal(p15_15.shushan_purim, true)
+
+  const pBoth_14 = getSiddurContext(adar14.g, 'auto', { purimDay: 'both' })
+  const pBoth_15 = getSiddurContext(adar15.g, 'auto', { purimDay: 'both' })
+  assert.equal(pBoth_14.purim, true)
+  assert.equal(pBoth_15.purim, true)
+
+  assert.equal(ctxRcOrd.minyan, true)
+  assert.equal(ctxRcOrd.sick_prayer, false)
+  const ctxCustomAuto = getSiddurContext(marhesh.g, 'auto', { minyan: false, sickPrayer: true })
+  assert.equal(ctxCustomAuto.minyan, false)
+  assert.equal(ctxCustomAuto.sick_prayer, true)
+  const ctxCustomOverride = getSiddurContext(marhesh.g, 'rosh_chodesh', { minyan: false, sickPrayer: true })
+  assert.equal(ctxCustomOverride.minyan, false)
+  assert.equal(ctxCustomOverride.sick_prayer, true)
+
+  assert.deepEqual(THEME_LIST, ['dark', 'light'])
+  assert.equal(getTheme('dark').isLight, false)
+  assert.equal(getTheme('light').isLight, true)
+  const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'))
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.equal(APP_VERSION, '1.1.0')
+  assert.equal(appJson.app.version.name, APP_VERSION)
+  assert.equal(appJson.app.version.code, 3)
+  assert.equal(pkgJson.version, APP_VERSION)
+
   console.log('2. Eretz Yisrael halachic rules & Omer 1..49 formatting: PASSED.')
 }
 
@@ -431,7 +476,7 @@ function testPrayerAssets() {
   }
   assert.equal(fontCmaps.length, 5, 'Expected 5 embedded TTF font files')
 
-  const uiChars = '•—־׳״°0123456789()[]{}:;,.!?-" '
+  const uiChars = '•—־׳״°0123456789()[]{}:;,.!?-" +/'
   let fileCount = 0
   let totalBlocks = 0
   let maxLen = 0
@@ -472,7 +517,10 @@ function testPrayerAssets() {
 
       const fullTexts = []
       const blockConds = new Set()
-      for (const sec of p.sections) {
+      const allContainers = Array.isArray(p.amidahExtras)
+        ? p.sections.concat(p.amidahExtras)
+        : p.sections
+      for (const sec of allContainers) {
         assert.ok(Array.isArray(sec.blocks) && sec.blocks.length > 0, `${nusach}/${pid}/${sec.id} empty`)
         if (sec.cond) blockConds.add(sec.cond)
         for (const blk of sec.blocks) {
@@ -631,9 +679,22 @@ function testRuntimeJsSafety() {
     }
   }
 
+  const indexSrc = fs.readFileSync(path.join(ROOT, 'page', 'index.js'), 'utf8')
+  assert.ok(!indexSrc.includes('הלל ומוסף'), 'page/index.js must not contain permanent הלל ומוסף button')
+
   const settingsSrc = fs.readFileSync(path.join(ROOT, 'page', 'settings.js'), 'utf8')
   assert.ok(!settingsSrc.includes('שם ה׳'), 'page/settings.js must not contain שם ה׳ toggle')
   assert.ok(!settingsSrc.includes('nameMode'), 'page/settings.js must not reference nameMode')
+  for (const label of ['מצב תצוגה', 'תפילה במניין', 'ברכה על החולים', 'פורים']) {
+    assert.ok(settingsSrc.includes(label), `page/settings.js missing setting label: ${label}`)
+  }
+
+  const readerSrc = fs.readFileSync(path.join(ROOT, 'page', 'reader.js'), 'utf8')
+  assert.ok(readerSrc.includes('תוספות לעמידה'), 'page/reader.js missing תוספות לעמידה tray')
+  assert.ok(
+    !readerSrc.includes("this.prayerId === 'birkat_hamazon' && this.targetSection !== 0"),
+    'page/reader.js must not skip birkat_hamazon section 0'
+  )
 
   console.log(`6. Runtime JS ES6/Zepp-OS safety check: ${runtimeFiles.length} files PASSED.`)
 }
@@ -970,6 +1031,96 @@ function testLiturgicalIntegrity() {
   assert.ok(eArvTb.amidahJoined.includes('עננו אבינו'))
   const e1 = renderPrayer('e', 'shacharit_1', dWeekday, 'auto', {}, 'edot_hamizrach')
   assert.ok(!e1.textJoined.includes('על מצות תפילין'))
+
+  // v1.1.0 checks across all 3 nusachim:
+  for (const nusach of NUSACH_LIST) {
+    const pfx = NUSACH_PREFIX[nusach]
+
+    // 1. All 12 Amidahs have amidahExtras and zero silent leaks in sections
+    for (const pid of ['shacharit_4', 'mincha', 'arvit', 'musaf_rc']) {
+      const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+      assert.ok(Array.isArray(j.amidahExtras) && j.amidahExtras.length > 0, `${nusach}/${pid} missing amidahExtras`)
+      const secJoined = j.sections
+        .flatMap((s) => s.blocks)
+        .filter((b) => b.type === 'text')
+        .map((b) => stripNiqqud(b.text))
+        .join('\n')
+      for (const leak of ['נקדש את שמך', 'נקדישך', 'כתר יתנו', 'אלהי כל בשר', 'ברכנו בברכה המשלשת']) {
+        assert.ok(!secJoined.includes(leak), `${nusach}/${pid} leaked "${leak}" into silent sections`)
+      }
+    }
+
+    // 2. Ashkenaz & Sefard weekday Birkat HaShanim highlights ONLY ותן טל ומטר לברכה
+    if (nusach !== 'edot_hamizrach') {
+      for (const pid of ['shacharit_4', 'mincha']) {
+        const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+        const mb = j.sections.find((s) => s.id === 'middle_berachot')
+        const bhashemBlocks = mb.blocks.filter((b) => {
+          const pl = stripNiqqud(b.text)
+          return pl.includes('ברך עלינו') || pl.includes('ותן טל ומטר')
+        })
+        assert.ok(bhashemBlocks.length >= 2, `${nusach}/${pid} expected split Birkat HaShanim blocks`)
+        for (const blk of bhashemBlocks) {
+          const pl = stripNiqqud(blk.text)
+          if (pl.includes('ברך עלינו')) {
+            assert.ok(!blk.highlight, `${nusach}/${pid} ברך עלינו block must not be highlighted`)
+          }
+          if (pl.includes('ותן טל ומטר')) {
+            assert.equal(blk.highlight, true, `${nusach}/${pid} ותן טל ומטר must be highlighted`)
+          }
+        }
+      }
+    }
+
+    // 3. sickPrayer toggle (inline vs amidahExtras) across all 9 weekday Amidahs
+    for (const pid of ['shacharit_4', 'mincha', 'arvit']) {
+      const rOn = renderPrayer(pfx, pid, dWeekday, 'auto', { sickPrayer: true }, nusach)
+      const rOff = renderPrayer(pfx, pid, dWeekday, 'auto', { sickPrayer: false }, nusach)
+      assert.ok(rOn.amidahJoined.includes('רפואת הנפש ורפואת הגוף'), `${nusach}/${pid} sickPrayer=true missing inline`)
+      assert.ok(!rOff.amidahJoined.includes('רפואת הנפש ורפואת הגוף'), `${nusach}/${pid} sickPrayer=false leaked inline`)
+      const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+      const sickExtra = j.amidahExtras.find((e) => e.id === 'sick_prayer')
+      assert.ok(
+        sickExtra && sickExtra.blocks.some((b) => stripNiqqud(b.text).includes('רפואת הנפש ורפואת הגוף')),
+        `${nusach}/${pid} missing sick_prayer in amidahExtras`
+      )
+    }
+
+    // 4. minyan Kaddishes + Barchu + אל מלך נאמן when praying alone
+    for (const pid of ['shacharit_1', 'shacharit_2', 'shacharit_5', 'mincha', 'arvit']) {
+      const rMin = renderPrayer(pfx, pid, dWeekday, 'auto', { minyan: true }, nusach)
+      const rAlone = renderPrayer(pfx, pid, dWeekday, 'auto', { minyan: false }, nusach)
+      assert.ok(rMin.allJoined.includes('יתגדל ויתקדש'), `${nusach}/${pid} minyan=true missing Kaddish`)
+      assert.ok(!rAlone.allJoined.includes('יתגדל ויתקדש'), `${nusach}/${pid} minyan=false leaked Kaddish`)
+    }
+    for (const pid of ['shacharit_3', 'arvit']) {
+      const rMin = renderPrayer(pfx, pid, dWeekday, 'auto', { minyan: true }, nusach)
+      const rAlone = renderPrayer(pfx, pid, dWeekday, 'auto', { minyan: false }, nusach)
+      assert.ok(rMin.allJoined.includes('ברכו'), `${nusach}/${pid} minyan=true missing ברכו`)
+      assert.ok(!rAlone.allJoined.includes('המבורך לעולם ועד'), `${nusach}/${pid} minyan=false leaked ברכו response`)
+      assert.ok(!rMin.textJoined.includes('אל מלך נאמן'), `${nusach}/${pid} minyan=true leaked אל מלך נאמן`)
+      assert.ok(rAlone.textJoined.includes('אל מלך נאמן'), `${nusach}/${pid} minyan=false missing אל מלך נאמן`)
+    }
+
+    // 5. Pittum HaKetoret in shacharit_1, shacharit_5, and Sefard/Edot Mincha
+    const ketoretRe = /שהקטירו אבותינו[\s\S]*פי?טום הקטו?רת/
+    const jS1 = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_shacharit_1.json`), 'utf8'))
+    const secKet1 = jS1.sections.find((s) => s.id === 'pittum_haketoret')
+    const txtKet1 = secKet1 ? stripNiqqud(secKet1.blocks.map((b) => b.text).join(' ')) : ''
+    assert.ok(ketoretRe.test(txtKet1), `${nusach}/shacharit_1 missing pittum_haketoret`)
+
+    const jS5 = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_shacharit_5.json`), 'utf8'))
+    const secKet5 = jS5.sections.find((s) => s.id === 'ein_keloheinu_ketoret')
+    const txtKet5 = secKet5 ? stripNiqqud(secKet5.blocks.map((b) => b.text).join(' ')) : ''
+    assert.ok(ketoretRe.test(txtKet5), `${nusach}/shacharit_5 missing ein_keloheinu_ketoret`)
+
+    if (pfx === 's' || pfx === 'e') {
+      const jMin = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_mincha.json`), 'utf8'))
+      const secMin = jMin.sections.find((s) => s.id === (pfx === 's' ? 'korbanot_mincha' : 'korbanot_ashrei'))
+      const txtKetMin = secMin ? stripNiqqud(secMin.blocks.map((b) => b.text).join(' ')) : ''
+      assert.ok(ketoretRe.test(txtKetMin), `${nusach}/mincha missing Pittum HaKetoret`)
+    }
+  }
 
   console.log('8. End-to-end liturgical integrity across all 36 JSONs (14 calendar states): PASSED.')
 }

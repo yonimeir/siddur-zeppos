@@ -9,12 +9,7 @@ import { EXTRA_PRAYERS } from '../utils/prayer-loader'
 import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings } from '../utils/settings'
-
-const COLOR_BG = 0x000000
-const COLOR_TEXT = 0xffffff
-const COLOR_GOLD = 0xffc857
-const COLOR_BTN = 0x222222
-const COLOR_BTN_PRESS = 0x383838
+import { getTheme } from '../utils/theme'
 
 function readWatchDateTime() {
   try {
@@ -73,16 +68,24 @@ Page({
 
   build() {
     const settings = loadSettings()
+    const theme = getTheme(settings.theme)
     const clock = readWatchDateTime()
     const city = getCityCoords(settings)
     const tzOffset = getTzOffsetHours(clock, clock)
     const zmanim = computeZmanim(clock, city.lat, city.lon, tzOffset)
     const afterShkiah = clock.nowMinutes >= zmanim.sunset
-    const ctx = getSiddurContext(clock, settings.override, { afterShkiah })
+    const ctx = getSiddurContext(clock, settings.override, {
+      afterShkiah,
+      purimDay: settings.purimDay,
+      minyan: settings.minyan,
+      sickPrayer: settings.sickPrayer
+    })
     const fontProp = getFontAssetPath(settings.font)
 
     setScrollMode({ mode: SCROLL_MODE_FREE })
-    createWidget(widget.PAGE_SCROLLBAR, {})
+
+    const drawQueue = []
+    drawQueue.push(() => createWidget(widget.PAGE_SCROLLBAR, {}))
 
     const isFestiveMode = this.filter === 'festive'
     const headerTitle = isFestiveMode ? 'הלל ומוסף' : 'ברכות ותפילות'
@@ -92,7 +95,7 @@ Page({
       y: px(44),
       w: px(328),
       h: px(40),
-      color: COLOR_GOLD,
+      color: theme.accent,
       text_size: px(29),
       align_h: align.CENTER_H,
       align_v: align.CENTER_V,
@@ -100,7 +103,7 @@ Page({
       text: uiLabel(headerTitle, settings, 20)
     }
     if (fontProp) headerProps.font = fontProp
-    createWidget(widget.TEXT, headerProps)
+    drawQueue.push(() => createWidget(widget.TEXT, headerProps))
 
     let items = EXTRA_PRAYERS.slice()
     if (isFestiveMode) {
@@ -122,9 +125,9 @@ Page({
         w: px(368),
         h: px(68),
         radius: px(34),
-        normal_color: COLOR_BTN,
-        press_color: COLOR_BTN_PRESS,
-        color: isHighlighted ? COLOR_GOLD : COLOR_TEXT,
+        normal_color: theme.btn,
+        press_color: theme.btnPress,
+        color: isHighlighted ? theme.accent : theme.text,
         text_size: px(25),
         text: uiLabel(label, settings, 26),
         click_func: () => {
@@ -138,8 +141,22 @@ Page({
         }
       }
       if (fontProp) btnProps.font = fontProp
-      createWidget(widget.BUTTON, btnProps)
+      drawQueue.push(() => createWidget(widget.BUTTON, btnProps))
       cursorY += 80
+    }
+
+    if (theme.isLight) {
+      createWidget(widget.FILL_RECT, {
+        x: 0,
+        y: px(-480),
+        w: px(480),
+        h: px(cursorY + 600),
+        color: theme.bg
+      })
+    }
+
+    for (let d = 0; d < drawQueue.length; d++) {
+      drawQueue[d]()
     }
 
     createWidget(widget.FILL_RECT, {
@@ -147,7 +164,7 @@ Page({
       y: px(cursorY),
       w: px(80),
       h: px(96),
-      color: COLOR_BG
+      color: theme.bg
     })
   }
 })
