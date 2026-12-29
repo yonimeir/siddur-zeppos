@@ -5,7 +5,7 @@ import { replace } from '@zos/router'
 import { px } from '@zos/utils'
 import { getSiddurContext, isBlockActive } from '../utils/hebrew-calendar'
 import { getCityCoords, getTzOffsetHours, computeZmanim } from '../utils/zmanim'
-import { loadPrayer, SHACHARIT_CHAPTERS } from '../utils/prayer-loader'
+import { loadUnifiedPrayer, normalizePrayerId } from '../utils/prayer-loader'
 import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings } from '../utils/settings'
@@ -63,8 +63,9 @@ function uiLabel(str, settings, maxChars) {
 Page({
   onInit(params) {
     const parsed = parseParams(params)
-    this.prayerId =
+    const rawId =
       typeof parsed.prayer === 'string' && parsed.prayer ? parsed.prayer : 'birkat_hamazon'
+    this.prayerId = normalizePrayerId(rawId)
     this.group = typeof parsed.group === 'string' ? parsed.group : ''
   },
 
@@ -95,7 +96,7 @@ Page({
     const drawQueue = []
     drawQueue.push(() => createWidget(widget.PAGE_SCROLLBAR, {}))
 
-    const prayer = loadPrayer(settings.nusach, this.prayerId)
+    const prayer = loadUnifiedPrayer(settings.nusach, this.prayerId, ctx)
     const headerTitle = prayer && prayer.title ? prayer.title : 'מקטעים'
 
     const headerProps = {
@@ -155,109 +156,19 @@ Page({
       }
     }
 
-    const isShacharit =
-      this.group === 'shacharit' || this.prayerId.indexOf('shacharit_') === 0
-    if (isShacharit) {
-      cursorY += 6
-      const chapHeaderProps = {
-        x: px(80),
-        y: px(cursorY),
-        w: px(320),
-        h: px(34),
-        color: theme.accent,
-        text_size: px(24),
-        align_h: align.CENTER_H,
-        align_v: align.CENTER_V,
-        text_style: text_style.ELLIPSIS,
-        text: uiLabel('פרקי שחרית', settings, 20)
-      }
-      if (fontProp) chapHeaderProps.font = fontProp
-      drawQueue.push(() => createWidget(widget.TEXT, chapHeaderProps))
-      cursorY += 44
-
-      for (let c = 0; c < SHACHARIT_CHAPTERS.length; c++) {
-        const ch = SHACHARIT_CHAPTERS[c]
-        const isCurrent = ch.id === this.prayerId
-        const chBtnProps = {
-          x: px(56),
-          y: px(cursorY),
-          w: px(368),
-          h: px(64),
-          radius: px(32),
-          normal_color: isCurrent ? theme.accentBtn : theme.btn,
-          press_color: isCurrent ? theme.accentPress : theme.btnPress,
-          color: isCurrent ? theme.accentBtnText : theme.text,
-          text_size: px(24),
-          text: uiLabel(ch.title, settings, 26),
-          click_func: () => {
-            replace({
-              url: 'page/reader',
-              params: JSON.stringify({ prayer: ch.id })
-            })
-          }
-        }
-        if (fontProp) chBtnProps.font = fontProp
-        drawQueue.push(() => createWidget(widget.BUTTON, chBtnProps))
-        cursorY += 76
-      }
-
-      if (ctx.hallel_any) {
-        const hlBtnProps = {
-          x: px(56),
-          y: px(cursorY),
-          w: px(368),
-          h: px(64),
-          radius: px(32),
-          normal_color: theme.btn,
-          press_color: theme.btnPress,
-          color: theme.accent,
-          text_size: px(24),
-          text: uiLabel(ctx.hallel_full ? '• הלל שלם' : '• חצי הלל', settings, 20),
-          click_func: () => {
-            replace({
-              url: 'page/reader',
-              params: JSON.stringify({ prayer: 'hallel' })
-            })
-          }
-        }
-        if (fontProp) hlBtnProps.font = fontProp
-        drawQueue.push(() => createWidget(widget.BUTTON, hlBtnProps))
-        cursorY += 76
-      }
-
-      if (ctx.musaf_rc) {
-        const muBtnProps = {
-          x: px(56),
-          y: px(cursorY),
-          w: px(368),
-          h: px(64),
-          radius: px(32),
-          normal_color: theme.btn,
-          press_color: theme.btnPress,
-          color: theme.accent,
-          text_size: px(24),
-          text: uiLabel('• מוסף לראש חודש', settings, 22),
-          click_func: () => {
-            replace({
-              url: 'page/reader',
-              params: JSON.stringify({ prayer: 'musaf_rc' })
-            })
-          }
-        }
-        if (fontProp) muBtnProps.font = fontProp
-        drawQueue.push(() => createWidget(widget.BUTTON, muBtnProps))
-        cursorY += 76
-      }
-    }
-
     if (theme.isLight) {
-      createWidget(widget.FILL_RECT, {
-        x: 0,
-        y: px(-480),
-        w: px(480),
-        h: px(cursorY + 600),
-        color: theme.bg
-      })
+      const bgStart = -480
+      const bgEnd = cursorY + 120
+      const stripH = 2048
+      for (let by = bgStart; by < bgEnd; by += stripH) {
+        createWidget(widget.FILL_RECT, {
+          x: 0,
+          y: px(by),
+          w: px(480),
+          h: px(Math.min(stripH, bgEnd - by)),
+          color: theme.bg
+        })
+      }
     }
 
     for (let d = 0; d < drawQueue.length; d++) {

@@ -283,11 +283,12 @@ export function getSiddurContext(gDate, overrideMode, options) {
   const d = hDate.day
 
   // Seasonal rain/wind based on Eretz Yisrael calendar
+  const isShacharitPrayer = prayerId === 'shacharit' || prayerId === 'shacharit_4'
   const isDateWinterRain =
-    (m === 7 && (d > 22 || (d === 22 && prayerId !== 'shacharit_4'))) ||
+    (m === 7 && (d > 22 || (d === 22 && !isShacharitPrayer))) ||
     m >= 8 ||
     (m === 1 && d <= 14) ||
-    (m === 1 && d === 15 && prayerId === 'shacharit_4')
+    (m === 1 && d === 15 && isShacharitPrayer)
   const isDateTalUmatar = (m === 8 && d >= 7) || m >= 9 || (m === 1 && d <= 14)
 
   // Compute Omer count (1..49 from 16 Nisan to 5 Sivan)
@@ -342,8 +343,13 @@ export function getSiddurContext(gDate, overrideMode, options) {
     hallel_half: false,
     hallel_any: false,
     musaf_rc: false,
+    has_musaf: false,
+    standalone_musaf: prayerId === 'musaf_rc',
+    torah_reading: false,
+    avinu_malkeinu: false,
     ledavid_elul: false,
     monday_thursday: false,
+    mon_thu: false,
     tachanun: false,
     no_tachanun: false,
     tachanun_long: false,
@@ -367,6 +373,8 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.no_tachanun = false
     ctx.tachanun_long = effectiveDow === 1 || effectiveDow === 4
     ctx.monday_thursday = effectiveDow === 1 || effectiveDow === 4
+    ctx.mon_thu = ctx.monday_thursday
+    ctx.torah_reading = ctx.mon_thu
     ctx.no_mizmor_letoda = false
     ctx.lamenatzeach = true
     return ctx
@@ -379,6 +387,8 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.no_tachanun = true
     ctx.tachanun = false
     ctx.musaf_rc = false
+    ctx.has_musaf = true
+    ctx.torah_reading = true
     ctx.no_mizmor_letoda = true
     ctx.lamenatzeach = false
     ctx.dow_0 = false
@@ -402,6 +412,8 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.hallel_half = true
     ctx.hallel_any = true
     ctx.musaf_rc = true
+    ctx.has_musaf = true
+    ctx.torah_reading = true
     ctx.no_tachanun = true
     ctx.tachanun = false
     ctx.no_mizmor_letoda = false
@@ -419,6 +431,7 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.ten_beracha = false
     ctx.hallel_full = true
     ctx.hallel_any = true
+    ctx.torah_reading = true
     ctx.no_tachanun = true
     ctx.tachanun = false
     ctx.lamenatzeach = false
@@ -433,6 +446,7 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.morid_hatal = false
     ctx.tal_umatar = true
     ctx.ten_beracha = false
+    ctx.torah_reading = true
     ctx.no_tachanun = true
     ctx.tachanun = false
     ctx.lamenatzeach = false
@@ -447,6 +461,9 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.no_tachanun = false
     ctx.tachanun_long = effectiveDow === 1 || effectiveDow === 4
     ctx.monday_thursday = effectiveDow === 1 || effectiveDow === 4
+    ctx.mon_thu = ctx.monday_thursday
+    ctx.torah_reading = true
+    ctx.avinu_malkeinu = !(prayerId === 'mincha' && effectiveDow === 5)
     ctx.lamenatzeach = true
     ctx.badges.push('יום תענית • עננו')
     return ctx
@@ -459,6 +476,9 @@ export function getSiddurContext(gDate, overrideMode, options) {
     ctx.no_tachanun = false
     ctx.tachanun_long = effectiveDow === 1 || effectiveDow === 4
     ctx.monday_thursday = effectiveDow === 1 || effectiveDow === 4
+    ctx.mon_thu = ctx.monday_thursday
+    ctx.torah_reading = ctx.mon_thu
+    ctx.avinu_malkeinu = !(prayerId === 'mincha' && effectiveDow === 5)
     ctx.ledavid_elul = true
     ctx.lamenatzeach = true
     ctx.no_mizmor_letoda = false
@@ -571,11 +591,31 @@ export function getSiddurContext(gDate, overrideMode, options) {
     !isChanukah &&
     !isAdar14 &&
     !isAdar15 &&
+    !(hDate.isLeap && m === 12 && (d === 14 || d === 15)) &&
     !isCholHaMoedPesach &&
     !isCholHaMoedSukkot &&
     !isTishaBav &&
     !(m === 1 && d === 14) &&
     !(m === 7 && d === 9)
+
+  const isMonThu = !isShabbat && !isYomTov && (effectiveDow === 1 || effectiveDow === 4)
+  const isHasMusaf =
+    isRoshChodesh || isCholHaMoedPesach || isCholHaMoedSukkot || isYomTov || isShabbat
+  const isTorahReading =
+    isMonThu ||
+    isRoshChodesh ||
+    isChanukah ||
+    isAdar14 ||
+    isAdar15 ||
+    isFastDay ||
+    isCholHaMoedPesach ||
+    isCholHaMoedSukkot ||
+    isYomTov ||
+    isShabbat
+  const isErevYk = m === 7 && d === 9
+  const isFastNotTb = isFastDay && !isTishaBav
+  const isAmBase =
+    (isAseret && !isShabbat && !isErevYk && !isYomKippur) || isFastNotTb
 
   ctx.shabbat = isShabbat
   ctx.rosh_chodesh = isRoshChodesh
@@ -604,8 +644,12 @@ export function getSiddurContext(gDate, overrideMode, options) {
   ctx.hallel_half = isHallelHalf
   ctx.hallel_any = isHallelFull || isHallelHalf
   ctx.musaf_rc = isRoshChodesh && !isShabbat
+  ctx.has_musaf = isHasMusaf
+  ctx.torah_reading = isTorahReading
+  ctx.avinu_malkeinu = isAmBase && !(prayerId === 'mincha' && effectiveDow === 5)
   ctx.ledavid_elul = m === 6 || (m === 7 && d <= 21)
-  ctx.monday_thursday = !isShabbat && !isYomTov && (effectiveDow === 1 || effectiveDow === 4)
+  ctx.monday_thursday = isMonThu
+  ctx.mon_thu = isMonThu
   ctx.no_tachanun = isNoTachanun
   ctx.tachanun = isTachanun
   ctx.tachanun_long = isTachanun && (effectiveDow === 1 || effectiveDow === 4)
@@ -678,26 +722,25 @@ export function getBirkatContext(gDate, overrideMode, options) {
 export function isBlockActive(block, ctx) {
   if (!block || !block.cond) return true
   const cond = String(block.cond)
-  if (cond.indexOf('|') !== -1) {
-    const parts = cond.split('|')
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i].trim()
-      const ok = p.charAt(0) === '!' ? !ctx || !ctx[p.slice(1)] : Boolean(ctx && ctx[p])
-      if (ok) return true
+  const orBranches = cond.split('|')
+  for (let o = 0; o < orBranches.length; o++) {
+    const branch = orBranches[o].trim()
+    if (!branch) continue
+    const andTerms = branch.split('&')
+    let branchOk = true
+    for (let a = 0; a < andTerms.length; a++) {
+      const term = andTerms[a].trim()
+      if (!term) continue
+      const ok =
+        term.charAt(0) === '!'
+          ? !ctx || !ctx[term.slice(1)]
+          : Boolean(ctx && ctx[term])
+      if (!ok) {
+        branchOk = false
+        break
+      }
     }
-    return false
+    if (branchOk) return true
   }
-  if (cond.indexOf('&') !== -1) {
-    const parts = cond.split('&')
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i].trim()
-      const ok = p.charAt(0) === '!' ? !ctx || !ctx[p.slice(1)] : Boolean(ctx && ctx[p])
-      if (!ok) return false
-    }
-    return true
-  }
-  if (cond.charAt(0) === '!') {
-    return !ctx || !ctx[cond.slice(1)]
-  }
-  return Boolean(ctx && ctx[cond])
+  return false
 }

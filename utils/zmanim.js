@@ -253,12 +253,12 @@ export function getSmartPrayerRecommendation(nowMinutes, zmanim) {
   let heroPrayerId = 'arvit'
   let heroTitle = 'ערבית'
   let secondaryPrayers = [
-    { id: 'shacharit_1', title: 'שחרית' },
+    { id: 'shacharit', title: 'שחרית' },
     { id: 'mincha', title: 'מנחה' }
   ]
 
   if (nowMinutes >= alot && nowMinutes < minchaGedola) {
-    heroPrayerId = 'shacharit_1'
+    heroPrayerId = 'shacharit'
     heroTitle = 'שחרית'
     secondaryPrayers = [
       { id: 'mincha', title: 'מנחה' },
@@ -268,7 +268,7 @@ export function getSmartPrayerRecommendation(nowMinutes, zmanim) {
     heroPrayerId = 'mincha'
     heroTitle = 'מנחה'
     secondaryPrayers = [
-      { id: 'shacharit_1', title: 'שחרית' },
+      { id: 'shacharit', title: 'שחרית' },
       { id: 'arvit', title: 'ערבית' }
     ]
   }

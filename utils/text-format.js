@@ -202,6 +202,9 @@ export function formatOmerCount(omerDay, nusach) {
   }
   const wPart = OMER_WEEK_WORDS[weeks]
   const dPart = OMER_REM_DAYS[rem]
+  if (nusach === 'edot_hamizrach') {
+    return 'הַיּוֹם ' + dayPhrase + ' ' + suffix + ' שֶׁהֵם ' + wPart + dPart + ':'
+  }
   return 'הַיּוֹם ' + dayPhrase + ' שֶׁהֵם ' + wPart + dPart + ' ' + suffix + ':'
 }
 
@@ -309,8 +312,10 @@ export function estimateFontRows(text, textSize, maxWidth, fontId) {
 
   const cfg = getFontConfig(fontId)
   const metrics = (cfg && cfg.metrics) || DEFAULT_FONT_METRICS
-  const effectiveWidth = width * 0.96
-  const spaceW = metrics.sp * size
+  const widths = (cfg && cfg.widths) || null
+  const effectiveWidth = width * 0.93
+  const spaceEm = widths && typeof widths[' '] === 'number' ? widths[' '] : metrics.sp
+  const spaceW = Math.ceil(spaceEm * size)
   const paragraphs = String(text).split('\n')
   let totalRows = 0
 
@@ -327,11 +332,17 @@ export function estimateFontRows(text, textSize, maxWidth, fontId) {
 
     for (let w = 0; w < words.length; w++) {
       const word = words[w]
-      let wordEm = 0
+      let wordW = 0
       for (let c = 0; c < word.length; c++) {
-        wordEm += getFontCharEm(word.charAt(c), metrics)
+        const ch = word.charAt(c)
+        const code = ch.charCodeAt(0)
+        if (isHebrewCombining(code)) continue
+        const em =
+          widths && typeof widths[ch] === 'number'
+            ? widths[ch]
+            : getFontCharEm(ch, metrics)
+        wordW += Math.ceil(em * size)
       }
-      const wordW = wordEm * size
 
       if (w === 0) {
         if (wordW > effectiveWidth) {

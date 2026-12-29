@@ -33,6 +33,7 @@ import {
 } from '../utils/text-format.js'
 import { FONT_LIST, FONT_CONFIGS, getFontAssetPath } from '../utils/fonts.js'
 import { readTextFromFs } from '../utils/fs-reader.js'
+import { assembleUnifiedPrayer } from '../utils/prayer-assembler.js'
 import { APP_VERSION, THEME_LIST, getTheme } from '../utils/theme.js'
 import {
   CITIES,
@@ -333,6 +334,9 @@ function testHalachicRules() {
     assert.ok(stripNiqqud(oA).includes('בעמר') && /[\u05B0-\u05C7]/.test(oA) && !/[0-9]/.test(oA), `Ashkenaz Omer day ${d}: ${oA}`)
     assert.ok(stripNiqqud(oS).includes('לעמר') && /[\u05B0-\u05C7]/.test(oS) && !/[0-9]/.test(oS), `Sfard Omer day ${d}: ${oS}`)
     assert.ok(stripNiqqud(oE).includes('לעמר') && /[\u05B0-\u05C7]/.test(oE) && !/[0-9]/.test(oE), `Edot Omer day ${d}: ${oE}`)
+    if (d >= 7) {
+      assert.ok(oE.indexOf('לָעֹמֶר') < oE.indexOf('שֶׁהֵם'), `Edot Omer day ${d} must place לָעֹמֶר before שֶׁהֵם: ${oE}`)
+    }
   }
 
   // 2l. Evening rollover after Shkiah + Motzaei Shabbat
@@ -345,12 +349,45 @@ function testHalachicRules() {
   assert.equal(satEve.effectiveDow, 0)
   assert.ok(satEve.displayDateStr.startsWith('אור ל־'))
 
-  // 2m. isBlockActive compound logic (`!`, `|`, `&`)
+  // 2m. isBlockActive compound DNF logic (`|`, `&`, `!`)
   assert.equal(isBlockActive({ cond: 'chanukah|purim' }, ctxHan), true)
   assert.equal(isBlockActive({ cond: 'chanukah|purim' }, ctxRcOrd), false)
   assert.equal(isBlockActive({ cond: 'rosh_chodesh&musaf_rc' }, ctxRcOrd), true)
   assert.equal(isBlockActive({ cond: '!shabbat' }, { shabbat: false }), true)
   assert.equal(isBlockActive({ cond: 'dow_3' }, getSiddurContext({ year: 2026, month: 12, day: 9, dayOfWeek: 3 }, 'auto')), true)
+  assert.equal(isBlockActive({ cond: 'a&b|c&!d' }, { a: false, b: true, c: true, d: false }), true)
+  assert.equal(isBlockActive({ cond: 'a&b|c&!d' }, { a: false, b: true, c: true, d: true }), false)
+  assert.equal(isBlockActive({ cond: 'a&b|c&!d' }, { a: true, b: true, c: false, d: true }), true)
+
+  // Purim Katan (14 Adar I 5787 = 2027-02-21): no lamenatzeach & no tachanun
+  const purimKatan = findHebrewDate(12, 14, 2027, 2027)
+  const ctxPK = getSiddurContext(purimKatan.g, 'auto')
+  assert.equal(ctxPK.lamenatzeach, false, 'Purim Katan must have lamenatzeach=false')
+  assert.equal(ctxPK.no_tachanun, true, 'Purim Katan must have no_tachanun=true')
+
+  // v1.2.0 flags: has_musaf, torah_reading, avinu_malkeinu, standalone_musaf, unified 'shacharit' winter-rain
+  assert.equal(ctxRcOrd.has_musaf, true)
+  assert.equal(ctxRcOrd.torah_reading, true)
+  assert.equal(ctxHan.has_musaf, true) // 25 Kislev 5787 falls on Shabbat
+  const ctxHanWk = getSiddurContext({ year: 2026, month: 12, day: 7, dayOfWeek: 1 }, 'auto')
+  assert.equal(ctxHanWk.chanukah, true)
+  assert.equal(ctxHanWk.has_musaf, false)
+  assert.equal(ctxHanWk.torah_reading, true)
+  assert.equal(getSiddurContext(marhesh.g, 'auto', { prayerId: 'musaf_rc' }).standalone_musaf, true)
+  assert.equal(getSiddurContext(marhesh.g, 'auto', { prayerId: 'shacharit' }).standalone_musaf, false)
+  assert.equal(getSiddurContext(tish5.g, 'auto', { prayerId: 'shacharit' }).avinu_malkeinu, true)
+  assert.equal(getSiddurContext(tev10.g, 'auto', { prayerId: 'mincha' }).avinu_malkeinu, false) // 10 Tevet 5785 falls on Friday
+  assert.equal(getSiddurContext({ year: 2026, month: 12, day: 20, dayOfWeek: 0 }, 'auto', { prayerId: 'mincha' }).avinu_malkeinu, true)
+  assert.equal(getSiddurContext(tish9.g, 'auto', { prayerId: 'shacharit' }).avinu_malkeinu, false)
+  const yk10 = findHebrewDate(7, 10, 2026, 2026)
+  assert.equal(getSiddurContext(yk10.g, 'auto', { prayerId: 'shacharit' }).avinu_malkeinu, false)
+  assert.equal(av9_5786.avinu_malkeinu, false)
+  const friAyt = findHebrewDate(7, 7, 2026, 2026) // Fri 7 Tishrei 5787 (if Fri) or force dayOfWeek=5
+  assert.equal(getSiddurContext({ ...tish5.g, dayOfWeek: 5 }, 'auto', { prayerId: 'mincha' }).avinu_malkeinu, false)
+  assert.equal(getSiddurContext({ ...tish5.g, dayOfWeek: 6 }, 'auto', { prayerId: 'shacharit' }).avinu_malkeinu, false)
+  assert.equal(getSiddurContext(nis15.g, 'auto', { prayerId: 'shacharit' }).mashiv_haruach, true)
+  assert.equal(getSiddurContext(tish22.g, 'auto', { prayerId: 'shacharit' }).mashiv_haruach, false)
+  void friAyt
 
   // 2n. purimDay ('14' | '15' | 'both'), minyan, sickPrayer, getTheme & version sync
   const adar14 = findHebrewDate(12, 14, 2026, 2026)
@@ -391,9 +428,9 @@ function testHalachicRules() {
   assert.equal(getTheme('light').isLight, true)
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'))
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(APP_VERSION, '1.1.0')
+  assert.equal(APP_VERSION, '1.2.0')
   assert.equal(appJson.app.version.name, APP_VERSION)
-  assert.equal(appJson.app.version.code, 3)
+  assert.equal(appJson.app.version.code, 4)
   assert.equal(pkgJson.version, APP_VERSION)
 
   console.log('2. Eretz Yisrael halachic rules & Omer 1..49 formatting: PASSED.')
@@ -430,7 +467,7 @@ function testZmanim() {
   assert.ok(zTlv.sunset >= zw.sunset)
 
   // Smart recommendations across time-of-day windows
-  assert.equal(getSmartPrayerRecommendation(480, zw).heroPrayerId, 'shacharit_1')
+  assert.equal(getSmartPrayerRecommendation(480, zw).heroPrayerId, 'shacharit')
   assert.equal(getSmartPrayerRecommendation(840, zw).heroPrayerId, 'mincha')
   assert.equal(getSmartPrayerRecommendation(1100, zw).heroPrayerId, 'arvit')
   assert.equal(getSmartPrayerRecommendation(1100, zw).isAfterShkiah, true)
@@ -527,8 +564,13 @@ function testPrayerAssets() {
           totalBlocks++
           assert.ok(typeof blk.text === 'string' && blk.text.length > 0)
           assert.ok(
-            blk.text.length <= 650,
-            `Block > 650 chars (${blk.text.length}) in ${nusach}/${pid}/${sec.id}`
+            blk.text.length <= 380,
+            `Block > 380 chars (${blk.text.length}) in ${nusach}/${pid}/${sec.id}`
+          )
+          const byteLen = Buffer.byteLength(blk.text, 'utf8')
+          assert.ok(
+            byteLen <= 760,
+            `Block > 760 UTF-8 bytes (${byteLen}) in ${nusach}/${pid}/${sec.id}`
           )
           if (blk.text.length > maxLen) maxLen = blk.text.length
           assert.ok(!/<[^>]+>/.test(blk.text), `Stray HTML in ${nusach}/${pid}/${sec.id}`)
@@ -538,7 +580,23 @@ function testPrayerAssets() {
           )
           assert.ok(!blk.text.includes('\uFFFD'), `Replacement char U+FFFD in ${nusach}/${pid}/${sec.id}`)
           assert.ok(!/\u05B9\u05B9/.test(blk.text), `Double Holam in ${nusach}/${pid}/${sec.id}`)
-          assert.ok(!/בעשי|בעש״ת|בעש"ת/.test(blk.text), `Unsplit בעשי"ת in ${nusach}/${pid}/${sec.id}`)
+          assert.ok(!/בעשי[״"]ת|בעש״ת|בעש"ת/.test(blk.text), `Unsplit בעשי״ת in ${nusach}/${pid}/${sec.id}`)
+          assert.ok(!/\{[פסש]\}/.test(blk.text), `Masoretic marker in ${nusach}/${pid}/${sec.id}`)
+          assert.ok(!/\u05DD\u05B4/.test(blk.text), `Final mem hiriq typo in ${nusach}/${pid}/${sec.id}`)
+          assert.ok(
+            !/[\u05D0-\u05EA][\u0591-\u05C7]*-[\u05D0-\u05EA]/.test(blk.text),
+            `Hebrew ASCII hyphen in ${nusach}/${pid}/${sec.id}`
+          )
+          assert.ok(!/\(בחלק מהמהדורות|לש"ץ - |קו"ח:|וְ\.\.\./.test(blk.text), `Editorial leftover in ${nusach}/${pid}/${sec.id}`)
+          const plPur = stripNiqqud(blk.text)
+          assert.ok(!plPur.includes('יעשה השלום'), `Typo יעשה השלום in ${nusach}/${pid}/${sec.id}`)
+          assert.ok(!plPur.includes('לדוד יי אורי'), `Typo לדוד יי אורי in ${nusach}/${pid}/${sec.id}`)
+          if (nusach === 'edot_hamizrach' && pid === 'shacharit_2') {
+            assert.ok(!/(?:^|\s)ש(?:\s|$)/.test(plPur), `Stray standalone ש in e_shacharit_2/${sec.id}`)
+          }
+          if (Array.isArray(p.amidahExtras) && p.amidahExtras.includes(sec) && blk.type === 'note') {
+            assert.ok(blk.text.length <= 80, `Long note (${blk.text.length}) in amidahExtras ${nusach}/${pid}/${sec.id}`)
+          }
 
           const hehVavHehWords = blk.text.match(/[\u0590-\u05FF]*ה[\u05B0-\u05C7]*ו[\u05B0-\u05C7]*ה[\u0590-\u05FF]*/g) || []
           for (const w of hehVavHehWords) {
@@ -554,7 +612,9 @@ function testPrayerAssets() {
             const marks = (blk.text.match(/[\u05B0-\u05C7]/g) || []).length
             const pl = stripNiqqud(blk.text)
             assert.ok(
-              !(letters >= 6 && marks / letters < 0.45) && !/^(?:אם |יש לצרף|טוב ל|אין אומרים|צריך |חייב |הלכה |מנהג )/.test(pl),
+              !(letters >= 6 && marks / letters < 0.45) &&
+                (!/^(?:אם |יש לצרף|טוב ל|אין אומרים|צריך |חייב |הלכה |מנהג )/.test(pl) ||
+                  (sec.id === 'eizehu_mekoman' && /^אם לא נתן/.test(pl))),
               `Unvocalized/halacha leak in text block ${nusach}/${pid}/${sec.id}: ${blk.text}`
             )
           }
@@ -691,10 +751,16 @@ function testRuntimeJsSafety() {
 
   const readerSrc = fs.readFileSync(path.join(ROOT, 'page', 'reader.js'), 'utf8')
   assert.ok(readerSrc.includes('תוספות לעמידה'), 'page/reader.js missing תוספות לעמידה tray')
+  assert.ok(readerSrc.includes('loadUnifiedPrayer'), 'page/reader.js must use loadUnifiedPrayer')
+  assert.ok(!readerSrc.includes('המשך:'), 'page/reader.js must not contain המשך: chapter walls')
   assert.ok(
     !readerSrc.includes("this.prayerId === 'birkat_hamazon' && this.targetSection !== 0"),
     'page/reader.js must not skip birkat_hamazon section 0'
   )
+
+  const sectionsSrc = fs.readFileSync(path.join(ROOT, 'page', 'sections.js'), 'utf8')
+  assert.ok(sectionsSrc.includes('loadUnifiedPrayer'), 'page/sections.js must use loadUnifiedPrayer')
+  assert.ok(!sectionsSrc.includes('פרקי שחרית'), 'page/sections.js must not contain old פרקי שחרית block')
 
   console.log(`6. Runtime JS ES6/Zepp-OS safety check: ${runtimeFiles.length} files PASSED.`)
 }
@@ -1125,6 +1191,307 @@ function testLiturgicalIntegrity() {
   console.log('8. End-to-end liturgical integrity across all 36 JSONs (14 calendar states): PASSED.')
 }
 
+// ---------------------------------------------------------------------------
+// 9. Exact TTF hmtx Row-Estimation Accuracy Across All 5 TTFs x 3 Sizes
+// ---------------------------------------------------------------------------
+function readTtfAdvanceWidths(ttfPath) {
+  const buf = fs.readFileSync(ttfPath)
+  const numTables = buf.readUInt16BE(4)
+  const tables = {}
+  for (let i = 0; i < numTables; i++) {
+    const tag = buf.toString('ascii', 12 + i * 16, 16 + i * 16)
+    tables[tag] = {
+      offset: buf.readUInt32BE(20 + i * 16),
+      length: buf.readUInt32BE(24 + i * 16)
+    }
+  }
+  assert.ok(tables.head && tables.hhea && tables.maxp && tables.cmap && tables.hmtx, `Missing TTF tables in ${ttfPath}`)
+  const unitsPerEm = buf.readUInt16BE(tables.head.offset + 18)
+  const numberOfHMetrics = buf.readUInt16BE(tables.hhea.offset + 34)
+  const numGlyphs = buf.readUInt16BE(tables.maxp.offset + 4)
+
+  const advByGid = new Array(numGlyphs)
+  let lastAdv = 0
+  for (let gid = 0; gid < numGlyphs; gid++) {
+    if (gid < numberOfHMetrics) {
+      lastAdv = buf.readUInt16BE(tables.hmtx.offset + gid * 4)
+    }
+    advByGid[gid] = lastAdv
+  }
+
+  const cpToGid = new Map()
+  const cmapOff = tables.cmap.offset
+  const numSub = buf.readUInt16BE(cmapOff + 2)
+  for (let i = 0; i < numSub; i++) {
+    const pid = buf.readUInt16BE(cmapOff + 4 + i * 8)
+    const subOff = cmapOff + buf.readUInt32BE(cmapOff + 4 + i * 8 + 4)
+    const fmt = buf.readUInt16BE(subOff)
+    if (pid !== 0 && pid !== 3) continue
+    if (fmt === 4) {
+      const segCount = buf.readUInt16BE(subOff + 6) / 2
+      const endCodesOff = subOff + 14
+      const startCodesOff = endCodesOff + 2 * segCount + 2
+      const idDeltaOff = startCodesOff + 2 * segCount
+      const idRangeOff = idDeltaOff + 2 * segCount
+      for (let s = 0; s < segCount; s++) {
+        const endCode = buf.readUInt16BE(endCodesOff + s * 2)
+        const startCode = buf.readUInt16BE(startCodesOff + s * 2)
+        const idDelta = buf.readInt16BE(idDeltaOff + s * 2)
+        const rangeOffVal = buf.readUInt16BE(idRangeOff + s * 2)
+        if (startCode === 0xffff) continue
+        for (let cp = startCode; cp <= endCode; cp++) {
+          let gid = 0
+          if (rangeOffVal === 0) {
+            gid = (cp + idDelta) & 0xffff
+          } else {
+            const addr = idRangeOff + s * 2 + rangeOffVal + (cp - startCode) * 2
+            const raw = buf.readUInt16BE(addr)
+            gid = raw === 0 ? 0 : (raw + idDelta) & 0xffff
+          }
+          if (gid > 0 && gid < numGlyphs) cpToGid.set(cp, gid)
+        }
+      }
+    } else if (fmt === 12) {
+      const nGroups = buf.readUInt32BE(subOff + 12)
+      for (let g = 0; g < nGroups; g++) {
+        const startChar = buf.readUInt32BE(subOff + 16 + g * 12)
+        const endChar = buf.readUInt32BE(subOff + 20 + g * 12)
+        const startGid = buf.readUInt32BE(subOff + 24 + g * 12)
+        for (let cp = startChar; cp <= endChar; cp++) {
+          const gid = startGid + (cp - startChar)
+          if (gid < numGlyphs) cpToGid.set(cp, gid)
+        }
+      }
+    }
+  }
+
+  return { unitsPerEm, advByGid, cpToGid }
+}
+
+function exactTtfRows(text, textSize, maxWidth, fontData) {
+  const { unitsPerEm, advByGid, cpToGid } = fontData
+  const scale = textSize / unitsPerEm
+  const charW = (ch) => {
+    const cp = ch.codePointAt(0)
+    if (
+      (cp >= 0x0591 && cp <= 0x05bd) ||
+      cp === 0x05bf ||
+      cp === 0x05c1 ||
+      cp === 0x05c2 ||
+      cp === 0x05c4 ||
+      cp === 0x05c5 ||
+      cp === 0x05c7
+    ) {
+      return 0
+    }
+    const gid = cpToGid.get(cp)
+    const adv = gid !== undefined ? advByGid[gid] : Math.round(unitsPerEm * 0.55)
+    return adv * scale
+  }
+  const spaceW = charW(' ')
+  const paragraphs = String(text).split('\n')
+  let total = 0
+  for (const rawP of paragraphs) {
+    const para = rawP.trim()
+    if (!para) {
+      total++
+      continue
+    }
+    const words = para.split(/\s+/)
+    let lineW = 0
+    let rows = 1
+    for (let w = 0; w < words.length; w++) {
+      let wordW = 0
+      for (const ch of words[w]) wordW += charW(ch)
+      if (w === 0) {
+        if (wordW > maxWidth) {
+          rows += Math.ceil(wordW / maxWidth) - 1
+          lineW = wordW % maxWidth || maxWidth
+        } else {
+          lineW = wordW
+        }
+      } else if (lineW + spaceW + wordW <= maxWidth) {
+        lineW += spaceW + wordW
+      } else {
+        rows++
+        if (wordW > maxWidth) {
+          rows += Math.ceil(wordW / maxWidth) - 1
+          lineW = wordW % maxWidth || maxWidth
+        } else {
+          lineW = wordW
+        }
+      }
+    }
+    total += rows
+  }
+  return Math.max(1, total)
+}
+
+function testTtfHmtxRowEstimation() {
+  const sampleFiles = ['a_shacharit_4.json', 'a_arvit.json', 's_birkat_hamazon.json', 'e_shacharit_5.json']
+  const samples = []
+  for (const sf of sampleFiles) {
+    const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, sf), 'utf8'))
+    for (const sec of j.sections) {
+      for (const b of sec.blocks) {
+        if (b.type === 'text' && b.text.length >= 60 && !b.text.includes('{')) {
+          samples.push(formatBlockText(b.text, { niqqud: true }, {}))
+          if (samples.length >= 60) break
+        }
+      }
+      if (samples.length >= 60) break
+    }
+    if (samples.length >= 60) break
+  }
+  assert.ok(samples.length >= 40, 'Need at least 40 sample blocks for hmtx test')
+
+  let checked = 0
+  let underestimated = 0
+  const sizes = [28, 34, 40]
+  for (const fontId of FONT_LIST) {
+    const rel = getFontAssetPath(fontId)
+    if (!rel) continue
+    const ttfData = readTtfAdvanceWidths(path.join(ROOT, 'assets', 'balance-2', rel))
+    for (const sz of sizes) {
+      for (const txt of samples) {
+        const est = estimateFontRows(txt, sz, 384, fontId)
+        const exact = exactTtfRows(txt, sz, 384, ttfData)
+        checked++
+        if (est < exact) {
+          underestimated++
+          assert.fail(`Underestimated rows for ${fontId}@${sz}: est=${est} < exact=${exact} on "${txt.slice(0, 45)}"`)
+        }
+      }
+    }
+  }
+  console.log(`9. TTF hmtx row-estimation accuracy (${checked} checks across 5 TTFs x 3 sizes): ${underestimated} underestimated PASSED.`)
+}
+
+// ---------------------------------------------------------------------------
+// 10. Unified Shacharit Assembly, Kaddish Deduplication & Restored Prayers
+// ---------------------------------------------------------------------------
+function testUnifiedAssemblyAndKaddish() {
+  const loadParts = (nusach) => {
+    const pfx = NUSACH_PREFIX[nusach]
+    const map = {}
+    for (const pid of EXPECTED_PRAYER_IDS) {
+      map[pid] = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+    }
+    return map
+  }
+  const renderUnified = (nusach, prayerId, gDate, opts = {}) => {
+    const parts = loadParts(nusach)
+    const ctx = getSiddurContext(gDate, 'auto', { ...opts, prayerId })
+    const p = assembleUnifiedPrayer(prayerId, parts, ctx, nusach)
+    assert.ok(p && Array.isArray(p.sections) && p.sections.length > 0, `assembleUnifiedPrayer failed for ${nusach}/${prayerId}`)
+    const activeSecs = []
+    for (const sec of p.sections) {
+      if (!isBlockActive(sec, ctx)) continue
+      const activeBlks = sec.blocks.filter((b) => isBlockActive(b, ctx))
+      if (activeBlks.length > 0) activeSecs.push({ ...sec, activeBlks })
+    }
+    const countLabel = (re) =>
+      activeSecs.reduce(
+        (acc, s) => acc + s.activeBlks.filter((b) => b.type === 'note' && re.test(b.text)).length,
+        0
+      )
+    return { ctx, p, activeSecs, countLabel }
+  }
+
+  const dWeekday = { year: 2026, month: 11, day: 17, dayOfWeek: 2, hour: 9, minute: 0 }
+  const dMonThu = { year: 2026, month: 11, day: 16, dayOfWeek: 1, hour: 9, minute: 0 }
+  const dRcWeekday = { year: 2026, month: 5, day: 17, dayOfWeek: 0, hour: 9, minute: 0 } // 1 Sivan 5786 (Sunday)
+  const dChanukah = { year: 2026, month: 12, day: 7, dayOfWeek: 1, hour: 9, minute: 0 }
+  const dPurim = { year: 2027, month: 3, day: 23, dayOfWeek: 2, hour: 9, minute: 0 }
+  const dAyt = { year: 2026, month: 9, day: 16, dayOfWeek: 3, hour: 9, minute: 0 }
+  const dFast = { year: 2026, month: 12, day: 20, dayOfWeek: 0, hour: 9, minute: 0 }
+  const dTishaBav = { year: 2026, month: 7, day: 23, dayOfWeek: 4, hour: 9, minute: 0 }
+  const dFri10Tevet = { year: 2026, month: 12, day: 20, dayOfWeek: 5, hour: 13, minute: 0 }
+
+  for (const nusach of NUSACH_LIST) {
+    // End sections check
+    const wd = renderUnified(nusach, 'shacharit', dWeekday)
+    const lastId = wd.activeSecs[wd.activeSecs.length - 1].id
+    if (nusach === 'edot_hamizrach') {
+      assert.equal(lastId, 'aleinu', `Edot unified Shacharit must end with aleinu, got ${lastId}`)
+    } else {
+      assert.equal(lastId, 'adon_olam', `${nusach} unified Shacharit must end with adon_olam, got ${lastId}`)
+    }
+
+    // Rosh Chodesh: musaf__avot_kedusha immediately after ashrei_uva and before shir_dow/barchi_nafshi/ein_keloheinu_ketoret
+    const rc = renderUnified(nusach, 'shacharit', dRcWeekday)
+    const idsRc = rc.activeSecs.map((s) => s.id)
+    const ashIdx = idsRc.indexOf('ashrei_uva')
+    const musIdx = idsRc.indexOf('musaf__avot_kedusha')
+    assert.ok(ashIdx >= 0 && musIdx === ashIdx + 1, `${nusach} RC musaf__avot_kedusha must immediately follow ashrei_uva (${idsRc.slice(Math.max(0, ashIdx - 1), ashIdx + 4)})`)
+    for (const postId of ['shir_dow_0', 'barchi_nafshi', 'ein_keloheinu_ketoret']) {
+      const pi = idsRc.indexOf(postId)
+      if (pi >= 0) assert.ok(pi > musIdx, `${nusach} RC ${postId} must come after Musaf`)
+    }
+    // No duplicate Half Kaddish at top of Musaf inside unified Shacharit
+    const musSecInShach = rc.activeSecs[musIdx]
+    assert.ok(
+      !musSecInShach.activeBlks.some((b) => b.type === 'note' && b.text.includes('חצי קדיש')),
+      `${nusach} unified Shacharit Musaf must not have top Half Kaddish`
+    )
+    // Standalone musaf_rc MUST include Half Kaddish at top
+    const rcStandalone = renderUnified(nusach, 'musaf_rc', dRcWeekday)
+    assert.ok(
+      rcStandalone.activeSecs[0].activeBlks.some((b) => b.type === 'note' && b.text.includes('חצי קדיש')),
+      `${nusach} standalone musaf_rc must include Half Kaddish at top`
+    )
+    // No triple Kaddish Shalem on RC
+    const shalemRcCount = rc.countLabel(/קדיש (?:שלם|תתקבל)/)
+    assert.ok(shalemRcCount <= 2, `${nusach} RC unified Shacharit has too many Kaddish Shalem (${shalemRcCount})`)
+
+    // Chanukah: no double Kaddish Shalem
+    const han = renderUnified(nusach, 'shacharit', dChanukah)
+    const shalemHanCount = han.countLabel(/קדיש (?:שלם|תתקבל)/)
+    assert.equal(shalemHanCount, 1, `${nusach} Chanukah unified Shacharit must have exactly 1 Kaddish Shalem, got ${shalemHanCount}`)
+
+    // Mon/Thu Torah Reading + AYT & Fast Day Avinu Malkeinu + Chazan Aneinu in extras
+    const mt = renderUnified(nusach, 'shacharit', dMonThu)
+    assert.ok(mt.activeSecs.some((s) => s.id === 'torah_reading'), `${nusach} Mon/Thu missing torah_reading`)
+    const pur = renderUnified(nusach, 'shacharit', dPurim)
+    assert.ok(pur.activeSecs.some((s) => s.id === 'torah_reading'), `${nusach} Purim missing torah_reading`)
+    const ayt = renderUnified(nusach, 'shacharit', dAyt)
+    assert.ok(ayt.activeSecs.some((s) => s.id === 'avinu_malkeinu'), `${nusach} AYT missing avinu_malkeinu`)
+    const fst = renderUnified(nusach, 'shacharit', dFast)
+    assert.ok(fst.activeSecs.some((s) => s.id === 'avinu_malkeinu'), `${nusach} Fast Day missing avinu_malkeinu`)
+    const tb = renderUnified(nusach, 'shacharit', dTishaBav)
+    assert.ok(!tb.activeSecs.some((s) => s.id === 'avinu_malkeinu'), `${nusach} Tisha B'Av must not have avinu_malkeinu`)
+
+    const s4 = loadParts(nusach).shacharit_4
+    const min = loadParts(nusach).mincha
+    assert.ok((s4.amidahExtras || []).some((e) => e.id === 'chazan_aneinu'), `${nusach}/shacharit_4 missing chazan_aneinu`)
+    assert.ok((min.amidahExtras || []).some((e) => e.id === 'chazan_aneinu'), `${nusach}/mincha missing chazan_aneinu`)
+  }
+
+  // Specific restored prayers
+  const aArvText = stripNiqqud(loadParts('ashkenaz').arvit.sections.flatMap((s) => s.blocks).map((b) => b.text).join(' '))
+  assert.ok(aArvText.includes('יגדיל תורה'), 'a_arvit missing יגדיל תורה')
+  const e1Text = stripNiqqud(loadParts('edot_hamizrach').shacharit_1.sections.flatMap((s) => s.blocks).map((b) => b.text).join(' '))
+  assert.ok(e1Text.includes('וארשתיך') && e1Text.includes('קדש לי'), 'e_shacharit_1 missing וארשתיך / קדש לי')
+  const e2Hodu = stripNiqqud(loadParts('edot_hamizrach').shacharit_2.sections.find((s) => s.id === 'hodu').blocks.map((b) => b.text).join(' '))
+  assert.ok(e2Hodu.includes('אלהים יחננו'), 'e_shacharit_2/hodu missing Ps 67 (אלהים יחננו)')
+
+  // Edot Tisha B'Av Nachem in Shacharit & Arvit
+  for (const pid of ['shacharit', 'arvit']) {
+    const rTb = renderUnified('edot_hamizrach', pid, dTishaBav)
+    const joined = stripNiqqud(rTb.activeSecs.flatMap((s) => s.activeBlks).filter((b) => b.type === 'text').map((b) => b.text).join(' '))
+    assert.ok(joined.includes('נחם'), `Edot ${pid} Tisha B'Av missing נחם`)
+  }
+
+  // Edot Friday fast day (10 Tevet on Friday): emits Ps 93 (גאות לבש) without Ps 102 (תפלה לעני)
+  const eFriFast = renderUnified('edot_hamizrach', 'mincha', dFri10Tevet)
+  const eFriKm = eFriFast.activeSecs.find((s) => s.id === 'kaddish_mizmor')
+  const eFriText = stripNiqqud(eFriKm.activeBlks.filter((b) => b.type === 'text').map((b) => b.text).join(' '))
+  assert.ok(eFriText.includes('גאות לבש'), 'Edot Fri fast day mincha missing Ps 93')
+  assert.ok(!eFriText.includes('תפלה לעני'), 'Edot Fri fast day mincha must not emit Ps 102')
+
+  console.log('10. Unified Shacharit assembly, Kaddish deduplication & restored prayers: PASSED.')
+}
+
 testHebrewCalendar1095Days()
 testHalachicRules()
 testZmanim()
@@ -1133,4 +1500,6 @@ testPrayerAssets()
 testRuntimeJsSafety()
 testFsReaderStrategies()
 testLiturgicalIntegrity()
+testTtfHmtxRowEstimation()
+testUnifiedAssemblyAndKaddish()
 console.log('\nALL TESTS PASSED!')

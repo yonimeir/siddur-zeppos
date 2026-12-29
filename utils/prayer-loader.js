@@ -12,6 +12,12 @@ import {
 } from '@zos/fs'
 import { decodeUtf8 } from './text-format.js'
 import { readTextFromFs } from './fs-reader.js'
+import {
+  isShacharitPrayerId,
+  normalizePrayerId,
+  getUnifiedPartIds,
+  assembleUnifiedPrayer
+} from './prayer-assembler.js'
 
 export const NUSACH_LIST = ['ashkenaz', 'sfard', 'edot_hamizrach']
 
@@ -47,7 +53,7 @@ export const EXTRA_PRAYERS = [
   { id: 'musaf_rc', section: 0, title: 'מוסף לראש חודש', highlightCond: 'musaf_rc' }
 ]
 
-export { decodeUtf8 }
+export { decodeUtf8, isShacharitPrayerId, normalizePrayerId }
 
 let lastLoadError = ''
 
@@ -94,4 +100,24 @@ export function loadPrayer(nusach, prayerId) {
     console.log('[Siddur] loadPrayer parse error:', safeNusach, safeId, lastLoadError)
     return null
   }
+}
+
+export function loadUnifiedPrayer(nusach, prayerId, ctx) {
+  lastLoadError = ''
+  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
+  const normId = normalizePrayerId(prayerId)
+  const partIds = getUnifiedPartIds(normId, ctx)
+  const partsById = {}
+
+  for (let i = 0; i < partIds.length; i++) {
+    const pid = partIds[i]
+    const data = loadPrayer(safeNusach, pid)
+    if (data) {
+      partsById[pid] = data
+    } else if (pid !== 'hallel' && pid !== 'musaf_rc') {
+      return null
+    }
+  }
+
+  return assembleUnifiedPrayer(normId, partsById, ctx, safeNusach)
 }
