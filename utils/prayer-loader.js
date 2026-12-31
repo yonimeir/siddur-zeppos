@@ -16,7 +16,8 @@ import {
   isShacharitPrayerId,
   normalizePrayerId,
   getUnifiedPartIds,
-  assembleUnifiedPrayer
+  assembleUnifiedPrayer,
+  assembleUnifiedManifest
 } from './prayer-assembler.js'
 
 export const NUSACH_LIST = ['ashkenaz', 'sfard', 'edot_hamizrach']
@@ -56,23 +57,11 @@ export const EXTRA_PRAYERS = [
 export { decodeUtf8, isShacharitPrayerId, normalizePrayerId }
 
 let lastLoadError = ''
+let cachedManifestNusach = ''
+let cachedManifest = null
 
-export function getLastLoadError() {
-  return lastLoadError
-}
-
-export function getPrayerAssetPath(nusach, prayerId) {
-  const safeId = prayerId || 'birkat_hamazon'
-  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
-  const prefix = NUSACH_PREFIX[safeNusach] || 'a'
-  return 'p/' + prefix + '_' + safeId + '.json'
-}
-
-export function loadPrayer(nusach, prayerId) {
-  lastLoadError = ''
-  const safeId = prayerId || 'birkat_hamazon'
-  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
-  const fsApi = {
+function getFsApi() {
+  return {
     readFileSync,
     statAssetsSync,
     openAssetsSync,
@@ -82,24 +71,123 @@ export function loadPrayer(nusach, prayerId) {
     closeSync,
     O_RDONLY
   }
+}
 
-  let res = readTextFromFs(getPrayerAssetPath(safeNusach, safeId), fsApi)
+export function getLastLoadError() {
+  return lastLoadError
+}
+
+export function getManifestAssetPath(nusach) {
+  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
+  const prefix = NUSACH_PREFIX[safeNusach] || 'a'
+  return 'p/m_' + prefix + '.json'
+}
+
+export function getPrayerAssetPath(nusach, prayerId) {
+  const safeId = prayerId || 'birkat_hamazon'
+  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
+  const prefix = NUSACH_PREFIX[safeNusach] || 'a'
+  return 'p/' + prefix + '_' + safeId + '.json'
+}
+
+export function loadManifest(nusach) {
+  lastLoadError = ''
+  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
+  if (cachedManifest && cachedManifestNusach === safeNusach) {
+    return cachedManifest
+  }
+
+  const fsApi = getFsApi()
+  let res = readTextFromFs(getManifestAssetPath(safeNusach), fsApi)
   if (!res.text && safeNusach !== 'ashkenaz') {
-    res = readTextFromFs(getPrayerAssetPath('ashkenaz', safeId), fsApi)
+    res = readTextFromFs(getManifestAssetPath('ashkenaz'), fsApi)
   }
   if (!res.text) {
     lastLoadError = res.error || 'empty'
-    console.log('[Siddur] loadPrayer failed:', safeNusach, safeId, lastLoadError)
+    console.log('[Siddur] loadManifest failed:', safeNusach, lastLoadError)
     return null
   }
 
   try {
+    const parsed = JSON.parse(res.text)
+    cachedManifestNusach = safeNusach
+    cachedManifest = parsed
+    return parsed
+  } catch (e) {
+    lastLoadError = 'json:' + String(e).slice(0, 32)
+    console.log('[Siddur] loadManifest parse error:', safeNusach, lastLoadError)
+    return null
+  }
+}
+
+export function loadUnifiedManifest(nusach, prayerId, ctx) {
+  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
+  const manifest = loadManifest(safeNusach)
+  if (!manifest) return null
+  return assembleUnifiedManifest(prayerId, manifest, ctx, safeNusach)
+}
+
+export function loadSectionAsset(fileRelPath) {
+  lastLoadError = ''
+  if (!fileRelPath || typeof fileRelPath !== 'string') {
+    lastLoadError = 'bad_path'
+    return null
+  }
+  const fsApi = getFsApi()
+  let res = readTextFromFs(fileRelPath, fsApi)
+  if (
+    !res.text &&
+    (fileRelPath.indexOf('p/s/s_') === 0 || fileRelPath.indexOf('p/s/e_') === 0)
+  ) {
+    const fallbackPath = 'p/s/a_' + fileRelPath.slice(6)
+    res = readTextFromFs(fallbackPath, fsApi)
+  }
+  if (!res.text) {
+    lastLoadError = res.error || 'empty'
+    console.log('[Siddur] loadSectionAsset failed:', fileRelPath, lastLoadError)
+    return null
+  }
+  try {
     return JSON.parse(res.text)
   } catch (e) {
     lastLoadError = 'json:' + String(e).slice(0, 32)
-    console.log('[Siddur] loadPrayer parse error:', safeNusach, safeId, lastLoadError)
+    console.log('[Siddur] loadSectionAsset parse error:', fileRelPath, lastLoadError)
     return null
   }
+}
+
+export function loadPrayer(nusach, prayerId) {
+  lastLoadError = ''
+  const safeId = prayerId || 'birkat_hamazon'
+  const safeNusach = NUSACH_LIST.indexOf(nusach) !== -1 ? nusach : 'ashkenaz'
+  const manifest = loadManifest(safeNusach)
+  if (!manifest || !manifest.prayers || !manifest.prayers[safeId]) {
+    if (!lastLoadError) lastLoadError = 'not_found'
+    return null
+  }
+  const pMeta = manifest.prayers[safeId]
+  const prefix = NUSACH_PREFIX[(manifest && manifest.nusach) || safeNusach] || 'a'
+  const sections = []
+  let amidahExtras = null
+  for (let i = 0; i < pMeta.sections.length; i++) {
+    const sm = pMeta.sections[i]
+    const rel = sm.file || 'p/s/' + prefix + '_' + safeId + '__' + sm.id + '.json'
+    const secData = loadSectionAsset(rel)
+    if (!secData) return null
+    if (Array.isArray(secData.amidahExtras) && secData.amidahExtras.length > 0 && !amidahExtras) {
+      amidahExtras = secData.amidahExtras
+    }
+    sections.push(secData)
+  }
+  const out = {
+    id: safeId,
+    nusach: manifest.nusach || safeNusach,
+    title: pMeta.title || '',
+    group: pMeta.group || '',
+    sections: sections
+  }
+  if (amidahExtras) out.amidahExtras = amidahExtras
+  return out
 }
 
 export function loadUnifiedPrayer(nusach, prayerId, ctx) {

@@ -74,6 +74,12 @@ Page({
         : null
     this.returnSection =
       typeof parsed.returnSection === 'number' ? parsed.returnSection : null
+    this.returnSectionId =
+      typeof parsed.returnSectionId === 'string' ? parsed.returnSectionId : ''
+    this.returnSectionOffsetY =
+      typeof parsed.returnSectionOffsetY === 'number' && parsed.returnSectionOffsetY > 0
+        ? parsed.returnSectionOffsetY
+        : 0
     this.returnScrollY =
       typeof parsed.returnScrollY === 'number' && parsed.returnScrollY > 0
         ? parsed.returnScrollY
@@ -201,6 +207,8 @@ Page({
           params: JSON.stringify({
             returnPrayer: this.returnPrayer,
             returnSection: this.returnSection,
+            returnSectionId: this.returnSectionId,
+            returnSectionOffsetY: this.returnSectionOffsetY,
             returnScrollY: this.returnScrollY,
             scrollY: curY
           })
@@ -266,6 +274,12 @@ Page({
           const params = {
             prayer: this.returnPrayer,
             section: typeof this.returnSection === 'number' ? this.returnSection : 0
+          }
+          if (this.returnSectionId) {
+            params.sectionId = this.returnSectionId
+          }
+          if (this.returnSectionOffsetY > 0) {
+            params.sectionOffsetY = this.returnSectionOffsetY
           }
           if (this.returnScrollY > 0) {
             params.scrollY = this.returnScrollY

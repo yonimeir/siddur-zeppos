@@ -3,9 +3,9 @@ import { Time } from '@zos/sensor'
 import { setScrollMode, SCROLL_MODE_FREE } from '@zos/page'
 import { replace } from '@zos/router'
 import { px } from '@zos/utils'
-import { getSiddurContext, isBlockActive } from '../utils/hebrew-calendar'
+import { getSiddurContext } from '../utils/hebrew-calendar'
 import { getCityCoords, getTzOffsetHours, computeZmanim } from '../utils/zmanim'
-import { loadUnifiedPrayer, normalizePrayerId } from '../utils/prayer-loader'
+import { loadUnifiedManifest, normalizePrayerId } from '../utils/prayer-loader'
 import { getFontAssetPath } from '../utils/fonts'
 import { reverseHebrewVisual } from '../utils/text-format'
 import { loadSettings } from '../utils/settings'
@@ -96,7 +96,7 @@ Page({
     const drawQueue = []
     drawQueue.push(() => createWidget(widget.PAGE_SCROLLBAR, {}))
 
-    const prayer = loadUnifiedPrayer(settings.nusach, this.prayerId, ctx)
+    const prayer = loadUnifiedManifest(settings.nusach, this.prayerId, ctx)
     const headerTitle = prayer && prayer.title ? prayer.title : 'מקטעים'
 
     const headerProps = {
@@ -120,16 +120,8 @@ Page({
       const sections = prayer.sections
       for (let i = 0; i < sections.length; i++) {
         const sec = sections[i]
-        if (!isBlockActive(sec, ctx)) continue
-        let hasActiveBlock = false
-        let hasHighlight = false
-        for (let b = 0; b < sec.blocks.length; b++) {
-          if (isBlockActive(sec.blocks[b], ctx)) {
-            hasActiveBlock = true
-            if (sec.blocks[b].highlight) hasHighlight = true
-          }
-        }
-        if (!hasActiveBlock) continue
+        const hasHighlight = Boolean(sec.hasHighlight)
+        const targetIndex = typeof sec.index === 'number' ? sec.index : i
 
         const label = hasHighlight ? `• ${sec.title}` : sec.title
         const btnProps = {
@@ -146,7 +138,11 @@ Page({
           click_func: () => {
             replace({
               url: 'page/reader',
-              params: JSON.stringify({ prayer: this.prayerId, section: i })
+              params: JSON.stringify({
+                prayer: this.prayerId,
+                section: targetIndex,
+                sectionId: sec.id
+              })
             })
           }
         }

@@ -4236,10 +4236,24 @@ function main() {
   let maxBlockBytes = 0
   let maxBlockBytesWhere = ''
 
+  const sectionsDir = path.join(OUT_DIR, 's')
   fs.mkdirSync(OUT_DIR, { recursive: true })
+  for (const entry of fs.readdirSync(OUT_DIR)) {
+    if (entry.endsWith('.json')) {
+      fs.unlinkSync(path.join(OUT_DIR, entry))
+    }
+  }
+  fs.rmSync(sectionsDir, { recursive: true, force: true })
+  fs.mkdirSync(sectionsDir, { recursive: true })
+
+  let totalManifests = 0
+  let totalManifestBytes = 0
+  let totalSectionFiles = 0
+  let totalSectionBytes = 0
 
   for (const [nusach, map] of Object.entries(builders)) {
     const prefix = NUSACH_PREFIX[nusach] || nusach
+    const manifestPrayers = {}
 
     for (const [id, prayer] of Object.entries(map)) {
       if (!prayer.sections || prayer.sections.length === 0) {
@@ -4284,13 +4298,85 @@ function main() {
         }
       }
 
-      const outPath = path.join(OUT_DIR, `${prefix}_${id}.json`)
-      const jsonStr = JSON.stringify(prayer)
-      fs.writeFileSync(outPath, jsonStr, 'utf8')
-      totalFiles += 1
-      totalBytes += Buffer.byteLength(jsonStr, 'utf8')
+      const hasExtras = Array.isArray(prayer.amidahExtras) && prayer.amidahExtras.length > 0
+      let extrasTargetIdx = -1
+      if (hasExtras) {
+        extrasTargetIdx = prayer.sections.findIndex(
+          (sec) => sec.id === 'avot_gevurot' || sec.id === 'avot_kedusha'
+        )
+        if (extrasTargetIdx === -1) {
+          throw new Error(`No avot_gevurot/avot_kedusha target for amidahExtras in ${nusach}/${id}`)
+        }
+      }
+
+      const seenSecIds = new Set()
+      const sectionMetas = []
+
+      for (let s = 0; s < prayer.sections.length; s++) {
+        const sec = prayer.sections[s]
+        if (seenSecIds.has(sec.id)) {
+          throw new Error(`Duplicate section id "${sec.id}" in ${nusach}/${id}`)
+        }
+        seenSecIds.add(sec.id)
+
+        const fileName = `${prefix}_${id}__${sec.id}.json`
+        const secPayload = {
+          id: sec.id,
+          title: sec.title,
+          ...(sec.cond ? { cond: sec.cond } : {}),
+          blocks: sec.blocks,
+          ...(s === extrasTargetIdx ? { amidahExtras: prayer.amidahExtras } : {})
+        }
+        const secJson = JSON.stringify(secPayload)
+        fs.writeFileSync(path.join(sectionsDir, fileName), secJson, 'utf8')
+        totalSectionFiles += 1
+        totalSectionBytes += Buffer.byteLength(secJson, 'utf8')
+
+        const hasUncondBlock = sec.blocks.some((b) => !b.cond)
+        const activeConds = hasUncondBlock
+          ? null
+          : Array.from(new Set(sec.blocks.map((b) => b.cond).filter(Boolean)))
+
+        let hasUncondHl = false
+        const hlCondSet = new Set()
+        for (const b of sec.blocks) {
+          if (!b.highlight) continue
+          if (!b.cond) hasUncondHl = true
+          else hlCondSet.add(b.cond)
+        }
+        const hlConds = hasUncondHl
+          ? ['*']
+          : hlCondSet.size > 0
+            ? Array.from(hlCondSet)
+            : null
+
+        const meta = {
+          id: sec.id,
+          title: sec.title
+        }
+        if (sec.cond) meta.cond = sec.cond
+        if (activeConds) meta.activeConds = activeConds
+        if (hlConds) meta.hlConds = hlConds
+        sectionMetas.push(meta)
+      }
+
+      manifestPrayers[id] = {
+        id,
+        title: prayer.title || '',
+        group: prayer.group || '',
+        sections: sectionMetas
+      }
     }
+
+    const manifest = { nusach, prayers: manifestPrayers }
+    const manifestJson = JSON.stringify(manifest)
+    fs.writeFileSync(path.join(OUT_DIR, `m_${prefix}.json`), manifestJson, 'utf8')
+    totalManifests += 1
+    totalManifestBytes += Buffer.byteLength(manifestJson, 'utf8')
   }
+
+  totalFiles = totalManifests + totalSectionFiles
+  totalBytes = totalManifestBytes + totalSectionBytes
 
   if (missingGlyphs.size > 0) {
     console.error('ERROR: Characters missing from embedded TTF fonts:')
@@ -4302,7 +4388,9 @@ function main() {
     process.exit(1)
   }
 
-  console.log(`Generated ${totalFiles} prayer JSON files (${(totalBytes / 1024).toFixed(1)} KB total).`)
+  console.log(
+    `Generated ${totalManifests} manifests (${(totalManifestBytes / 1024).toFixed(1)} KB) + ${totalSectionFiles} section JSON files (${(totalSectionBytes / 1024).toFixed(1)} KB) = ${totalFiles} files (${(totalBytes / 1024).toFixed(1)} KB total).`
+  )
   console.log(`Max block length: ${maxBlockLen} UTF-16 chars (${maxBlockWhere})`)
   console.log(`Max block size: ${maxBlockBytes} UTF-8 bytes (${maxBlockBytesWhere})`)
   console.log(`All ${fontCmaps.length} TTF fonts glyph coverage: 100% PASS (0 missing glyphs).`)

@@ -22,19 +22,23 @@ export function stripNiqqud(str) {
   return str.replace(COMBINING_RE, '')
 }
 
+const TETRA_RE =
+  /י(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ה(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ו(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ה(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*/g
+const YY_RE =
+  /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בדלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(?=$|[\s.,:;!?)\]}"'״׳־])/g
+const HEY_RE =
+  /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בדלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*[׳'])(?=$|[\s.,:;!?)\]}"'״׳־])/g
+
 export function formatDivineName(str) {
   if (!str) return ''
+  const hasHeh = str.indexOf('ה') !== -1
+  const hasYod = str.indexOf('י') !== -1
+  if (!hasHeh && !hasYod) return str
 
-  const tetraRe =
-    /י(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ה(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ו(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*ה(?:וּ|[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7])*/g
-  const yyRe =
-    /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בדלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*י[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(?=$|[\s.,:;!?)\]}"'״׳־])/g
-  const heyRe =
-    /(^|[\s.,:;([{"'״׳־]|(?:^|[\s.,:;([{"'״׳־])[בדלהומכש][\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*)(ה[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]*[׳'])(?=$|[\s.,:;!?)\]}"'״׳־])/g
-
-  let out = str.replace(tetraRe, 'יְיָ')
-  out = out.replace(yyRe, '$1יְיָ')
-  out = out.replace(heyRe, '$1יְיָ')
+  let out = str
+  if (hasYod && hasHeh) out = out.replace(TETRA_RE, 'יְיָ')
+  if (hasYod) out = out.replace(YY_RE, '$1יְיָ')
+  if (hasHeh) out = out.replace(HEY_RE, '$1יְיָ')
   return out
 }
 
@@ -304,6 +308,30 @@ function getFontCharEm(ch, metrics) {
   return 0.55
 }
 
+const FONT_WIDTH_TABLE_CACHE = {}
+
+function getScaledWidthTable(fontId, size, cfg, metrics) {
+  const key = (fontId || 'david') + '_' + size
+  const cached = FONT_WIDTH_TABLE_CACHE[key]
+  if (cached) return cached
+
+  const table = {}
+  const widths = (cfg && cfg.widths) || null
+  if (widths) {
+    const wKeys = Object.keys(widths)
+    for (let i = 0; i < wKeys.length; i++) {
+      const ch = wKeys[i]
+      table[ch.charCodeAt(0)] = Math.ceil(widths[ch] * size)
+    }
+  }
+  const spaceEm = widths && typeof widths[' '] === 'number' ? widths[' '] : metrics.sp
+  table[32] = Math.ceil(spaceEm * size)
+
+  const entry = { table, metrics, spaceW: table[32] }
+  FONT_WIDTH_TABLE_CACHE[key] = entry
+  return entry
+}
+
 export function estimateFontRows(text, textSize, maxWidth, fontId) {
   if (!text) return 1
   const size = textSize || 34
@@ -312,10 +340,10 @@ export function estimateFontRows(text, textSize, maxWidth, fontId) {
 
   const cfg = getFontConfig(fontId)
   const metrics = (cfg && cfg.metrics) || DEFAULT_FONT_METRICS
-  const widths = (cfg && cfg.widths) || null
+  const scaled = getScaledWidthTable(cfg ? cfg.id : fontId, size, cfg, metrics)
+  const table = scaled.table
+  const spaceW = scaled.spaceW
   const effectiveWidth = width * 0.93
-  const spaceEm = widths && typeof widths[' '] === 'number' ? widths[' '] : metrics.sp
-  const spaceW = Math.ceil(spaceEm * size)
   const paragraphs = String(text).split('\n')
   let totalRows = 0
 
@@ -332,16 +360,17 @@ export function estimateFontRows(text, textSize, maxWidth, fontId) {
 
     for (let w = 0; w < words.length; w++) {
       const word = words[w]
+      const wLen = word.length
       let wordW = 0
-      for (let c = 0; c < word.length; c++) {
-        const ch = word.charAt(c)
-        const code = ch.charCodeAt(0)
+      for (let c = 0; c < wLen; c++) {
+        const code = word.charCodeAt(c)
         if (isHebrewCombining(code)) continue
-        const em =
-          widths && typeof widths[ch] === 'number'
-            ? widths[ch]
-            : getFontCharEm(ch, metrics)
-        wordW += Math.ceil(em * size)
+        let cw = table[code]
+        if (cw === undefined) {
+          cw = Math.ceil(getFontCharEm(word.charAt(c), metrics) * size)
+          table[code] = cw
+        }
+        wordW += cw
       }
 
       if (w === 0) {

@@ -1,6 +1,14 @@
 // Pure synchronous ES6 prayer assembler for unified one-pager views
 // Zero @zos/* imports so Node tests can validate assembly directly.
 
+import { isBlockActive } from './hebrew-calendar.js'
+
+const NUSACH_PREFIX_MAP = {
+  ashkenaz: 'a',
+  sfard: 's',
+  edot_hamizrach: 'e'
+}
+
 export function isShacharitPrayerId(id) {
   return id === 'shacharit' || (typeof id === 'string' && id.indexOf('shacharit_') === 0)
 }
@@ -20,6 +28,29 @@ export function getUnifiedPartIds(prayerId, ctx) {
   ids.push('shacharit_5')
   if (ctx && ctx.musaf_rc) ids.push('musaf_rc')
   return ids
+}
+
+export function isSectionMetaActive(meta, ctx) {
+  if (!meta || !isBlockActive(meta, ctx)) return false
+  if (!Array.isArray(meta.activeConds)) return true
+  for (let i = 0; i < meta.activeConds.length; i++) {
+    if (isBlockActive({ cond: meta.activeConds[i] }, ctx)) {
+      return true
+    }
+  }
+  return false
+}
+
+export function hasSectionMetaHighlight(meta, ctx) {
+  if (!isSectionMetaActive(meta, ctx)) return false
+  if (!Array.isArray(meta.hlConds) || meta.hlConds.length === 0) return false
+  for (let i = 0; i < meta.hlConds.length; i++) {
+    const c = meta.hlConds[i]
+    if (c === '*' || isBlockActive({ cond: c }, ctx)) {
+      return true
+    }
+  }
+  return false
 }
 
 function cloneSection(sec, overrides) {
@@ -172,5 +203,107 @@ export function assembleUnifiedPrayer(prayerId, partsById, ctx, nusach) {
     title: 'שחרית',
     group: 'shacharit',
     sections: allSections
+  }
+}
+
+export function assembleUnifiedManifest(prayerId, manifest, ctx, nusach) {
+  const norm = normalizePrayerId(prayerId)
+  const safeNusach = (manifest && manifest.nusach) || nusach || 'ashkenaz'
+  const prefix = NUSACH_PREFIX_MAP[safeNusach] || 'a'
+  const prayers = manifest && manifest.prayers
+  if (!prayers) return null
+
+  const rawList = []
+  let title = ''
+  let group = ''
+
+  const pushMeta = function (meta, sourceChapter, idPrefix) {
+    const rawId = meta.id
+    const file = meta.file || 'p/s/' + prefix + '_' + sourceChapter + '__' + rawId + '.json'
+    rawList.push(
+      cloneSection(meta, {
+        id: idPrefix ? idPrefix + rawId : rawId,
+        file: file,
+        sourceChapter: sourceChapter
+      })
+    )
+  }
+
+  if (norm !== 'shacharit') {
+    const p = prayers[norm]
+    if (!p || !Array.isArray(p.sections) || p.sections.length === 0) return null
+    title = p.title || ''
+    group = p.group || ''
+    for (let i = 0; i < p.sections.length; i++) {
+      pushMeta(p.sections[i], norm, '')
+    }
+  } else {
+    const required = ['shacharit_1', 'shacharit_2', 'shacharit_3', 'shacharit_4', 'shacharit_5']
+    for (let r = 0; r < required.length; r++) {
+      const rp = prayers[required[r]]
+      if (!rp || !Array.isArray(rp.sections) || rp.sections.length === 0) {
+        return null
+      }
+    }
+    title = 'שחרית'
+    group = 'shacharit'
+
+    const firstChapters = ['shacharit_1', 'shacharit_2', 'shacharit_3', 'shacharit_4']
+    for (let c = 0; c < firstChapters.length; c++) {
+      const cid = firstChapters[c]
+      const secs = prayers[cid].sections
+      for (let i = 0; i < secs.length; i++) {
+        pushMeta(secs[i], cid, '')
+      }
+    }
+
+    if (ctx && ctx.hallel_any && prayers.hallel && Array.isArray(prayers.hallel.sections)) {
+      const hSecs = prayers.hallel.sections
+      for (let i = 0; i < hSecs.length; i++) {
+        pushMeta(hSecs[i], 'hallel', 'hallel__')
+      }
+    }
+
+    const s5Secs = prayers.shacharit_5.sections
+    let splitIdx = -1
+    for (let i = 0; i < s5Secs.length; i++) {
+      if (s5Secs[i].id === 'ashrei_uva') {
+        splitIdx = i
+        break
+      }
+    }
+    const preEnd = splitIdx >= 0 ? splitIdx + 1 : s5Secs.length
+    for (let i = 0; i < preEnd; i++) {
+      pushMeta(s5Secs[i], 'shacharit_5', '')
+    }
+
+    if (ctx && ctx.musaf_rc && prayers.musaf_rc && Array.isArray(prayers.musaf_rc.sections)) {
+      const mSecs = prayers.musaf_rc.sections
+      for (let i = 0; i < mSecs.length; i++) {
+        pushMeta(mSecs[i], 'musaf_rc', 'musaf__')
+      }
+    }
+
+    for (let i = preEnd; i < s5Secs.length; i++) {
+      pushMeta(s5Secs[i], 'shacharit_5', '')
+    }
+  }
+
+  const activeSections = []
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i]
+    if (!isSectionMetaActive(item, ctx)) continue
+    item.origIndex = i
+    item.index = activeSections.length
+    item.hasHighlight = hasSectionMetaHighlight(item, ctx)
+    activeSections.push(item)
+  }
+
+  return {
+    id: norm,
+    nusach: safeNusach,
+    title: title,
+    group: group,
+    sections: activeSections
   }
 }

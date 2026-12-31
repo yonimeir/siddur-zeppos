@@ -181,12 +181,22 @@ Page({
           text_size: px(22),
           text: uiLabel(bmLabel, settings, 28),
           click_func: () => {
+            const bmParams = {
+              prayer: bm.prayerId,
+              scrollY: bm.scrollY
+            }
+            if (typeof bm.sectionId === 'string' && bm.sectionId) {
+              bmParams.sectionId = bm.sectionId
+            }
+            if (typeof bm.sectionIndex === 'number') {
+              bmParams.section = bm.sectionIndex
+            }
+            if (typeof bm.sectionOffsetY === 'number' && bm.sectionOffsetY >= 0) {
+              bmParams.sectionOffsetY = bm.sectionOffsetY
+            }
             push({
               url: 'page/reader',
-              params: JSON.stringify({
-                prayer: bm.prayerId,
-                scrollY: bm.scrollY
-              })
+              params: JSON.stringify(bmParams)
             })
           }
         },

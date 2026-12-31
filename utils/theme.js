@@ -1,6 +1,6 @@
 // Pure synchronous ES6 theme palette helper for Zepp OS Siddur
 
-export const APP_VERSION = '1.2.0'
+export const APP_VERSION = '1.3.0'
 export const THEME_LIST = ['dark', 'light']
 
 const DARK_THEME = {

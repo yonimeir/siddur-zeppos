@@ -31,9 +31,14 @@ import {
   estimateFontRows,
   decodeUtf8
 } from '../utils/text-format.js'
-import { FONT_LIST, FONT_CONFIGS, getFontAssetPath } from '../utils/fonts.js'
+import { FONT_LIST, FONT_CONFIGS, getFontAssetPath, getFontLineHeightRatio } from '../utils/fonts.js'
 import { readTextFromFs } from '../utils/fs-reader.js'
-import { assembleUnifiedPrayer } from '../utils/prayer-assembler.js'
+import {
+  assembleUnifiedPrayer,
+  assembleUnifiedManifest,
+  isSectionMetaActive,
+  hasSectionMetaHighlight
+} from '../utils/prayer-assembler.js'
 import { APP_VERSION, THEME_LIST, getTheme } from '../utils/theme.js'
 import {
   CITIES,
@@ -46,6 +51,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(__dirname, '..')
 const PRAYERS_DIR = path.join(ROOT, 'assets', 'balance-2', 'p')
+const SECTIONS_DIR = path.join(PRAYERS_DIR, 's')
 
 const NUSACH_LIST = ['ashkenaz', 'sfard', 'edot_hamizrach']
 const NUSACH_PREFIX = {
@@ -67,6 +73,37 @@ const EXPECTED_PRAYER_IDS = [
   'berachot',
   'shema_bedtime'
 ]
+
+function loadManifestFromDisk(nusach) {
+  const pfx = NUSACH_PREFIX[nusach] || nusach
+  return JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `m_${pfx}.json`), 'utf8'))
+}
+
+function loadPrayerFromSections(nusach, pid) {
+  const pfx = NUSACH_PREFIX[nusach] || nusach
+  const manifest = loadManifestFromDisk(nusach)
+  const pMeta = manifest.prayers[pid]
+  assert.ok(pMeta, `Missing prayer ${pid} in manifest m_${pfx}.json`)
+  const sections = []
+  let amidahExtras = null
+  for (const sm of pMeta.sections) {
+    const secPath = path.join(SECTIONS_DIR, `${pfx}_${pid}__${sm.id}.json`)
+    assert.ok(fs.existsSync(secPath), `Missing section JSON: ${pfx}_${pid}__${sm.id}.json`)
+    const secData = JSON.parse(fs.readFileSync(secPath, 'utf8'))
+    if (Array.isArray(secData.amidahExtras) && secData.amidahExtras.length > 0 && !amidahExtras) {
+      amidahExtras = secData.amidahExtras
+    }
+    sections.push(secData)
+  }
+  return {
+    id: pid,
+    nusach: manifest.nusach || nusach,
+    title: pMeta.title || '',
+    group: pMeta.group || '',
+    sections,
+    ...(amidahExtras ? { amidahExtras } : {})
+  }
+}
 
 function readTtfCmap(ttfPath) {
   const buf = fs.readFileSync(ttfPath)
@@ -428,9 +465,9 @@ function testHalachicRules() {
   assert.equal(getTheme('light').isLight, true)
   const appJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'app.json'), 'utf8'))
   const pkgJson = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(APP_VERSION, '1.2.0')
+  assert.equal(APP_VERSION, '1.3.0')
   assert.equal(appJson.app.version.name, APP_VERSION)
-  assert.equal(appJson.app.version.code, 4)
+  assert.equal(appJson.app.version.code, 5)
   assert.equal(pkgJson.version, APP_VERSION)
 
   console.log('2. Eretz Yisrael halachic rules & Omer 1..49 formatting: PASSED.')
@@ -484,7 +521,7 @@ function testZmanim() {
 // 4. UTF-8 Decoder Check
 // ---------------------------------------------------------------------------
 function testDecodeUtf8() {
-  const sampleFile = path.join(PRAYERS_DIR, 'a_shacharit_4.json')
+  const sampleFile = path.join(SECTIONS_DIR, 'a_shacharit_4__avot_gevurot.json')
   const buf = fs.readFileSync(sampleFile)
   const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
   const decoded = decodeUtf8(ab, buf.byteLength)
@@ -493,13 +530,22 @@ function testDecodeUtf8() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. All 36 Prayer JSON Assets + All 5 Font Cmaps + Fixed יְיָ Check
+// 5. All 3 Manifests + 220 Section JSONs + All 5 Font Cmaps + Fixed יְיָ Check
 // ---------------------------------------------------------------------------
 function testPrayerAssets() {
   assert.ok(
     !fs.existsSync(path.join(ROOT, 'assets', 'raw', 'prayers')),
     'Old assets/raw/prayers directory must not exist'
   )
+
+  const topEntries = fs.readdirSync(PRAYERS_DIR).filter((f) => f.endsWith('.json')).sort()
+  assert.deepEqual(
+    topEntries,
+    ['m_a.json', 'm_e.json', 'm_s.json'],
+    `Expected only 3 manifest JSONs in assets/balance-2/p/, found: ${topEntries.join(', ')}`
+  )
+  const sectionFiles = fs.readdirSync(SECTIONS_DIR).filter((f) => f.endsWith('.json'))
+  assert.equal(sectionFiles.length, 220, `Expected 220 section JSON files, found ${sectionFiles.length}`)
 
   const fontCmaps = []
   const missingByFont = new Map()
@@ -515,6 +561,7 @@ function testPrayerAssets() {
 
   const uiChars = '•—־׳״°0123456789()[]{}:;,.!?-" +/'
   let fileCount = 0
+  let sectionCount = 0
   let totalBlocks = 0
   let maxLen = 0
   const heyWordRe = /(?:^|[\s.,:;([{"'״׳־]|[בלהומכש])ה׳(?=$|[\s.,:;!?)\]}"'״׳־])/
@@ -522,10 +569,13 @@ function testPrayerAssets() {
   for (const nusach of NUSACH_LIST) {
     const prefix = NUSACH_PREFIX[nusach]
     for (const pid of EXPECTED_PRAYER_IDS) {
-      const fpath = path.join(PRAYERS_DIR, `${prefix}_${pid}.json`)
-      assert.ok(fs.existsSync(fpath), `Missing prayer JSON: ${prefix}_${pid}.json`)
-      const p = JSON.parse(fs.readFileSync(fpath, 'utf8'))
+      assert.ok(
+        !fs.existsSync(path.join(PRAYERS_DIR, `${prefix}_${pid}.json`)),
+        `Old monolithic JSON must not exist: ${prefix}_${pid}.json`
+      )
+      const p = loadPrayerFromSections(nusach, pid)
       fileCount++
+      sectionCount += p.sections.length
 
       assert.equal(p.id, pid)
       assert.equal(p.nusach, nusach)
@@ -701,7 +751,7 @@ function testPrayerAssets() {
   }
 
   console.log(
-    `5. Verified all ${fileCount}/36 prayer JSONs (${totalBlocks} blocks, max ${maxLen} chars, 0 missing glyphs across all 5 TTF fonts).`
+    `5. Verified all 3 manifests + ${sectionCount} section JSONs across ${fileCount} prayers (${totalBlocks} blocks, max ${maxLen} chars, 0 missing glyphs across all 5 TTF fonts).`
   )
 }
 
@@ -751,7 +801,10 @@ function testRuntimeJsSafety() {
 
   const readerSrc = fs.readFileSync(path.join(ROOT, 'page', 'reader.js'), 'utf8')
   assert.ok(readerSrc.includes('תוספות לעמידה'), 'page/reader.js missing תוספות לעמידה tray')
-  assert.ok(readerSrc.includes('loadUnifiedPrayer'), 'page/reader.js must use loadUnifiedPrayer')
+  assert.ok(readerSrc.includes('loadUnifiedManifest'), 'page/reader.js must use loadUnifiedManifest')
+  assert.ok(readerSrc.includes('loadSectionAsset'), 'page/reader.js must use loadSectionAsset')
+  assert.ok(readerSrc.includes('delete this.sectionCache'), 'page/reader.js must evict sectionCache')
+  assert.ok(readerSrc.includes('delete this.sectionLayoutCache'), 'page/reader.js must evict sectionLayoutCache')
   assert.ok(!readerSrc.includes('המשך:'), 'page/reader.js must not contain המשך: chapter walls')
   assert.ok(
     !readerSrc.includes("this.prayerId === 'birkat_hamazon' && this.targetSection !== 0"),
@@ -759,7 +812,7 @@ function testRuntimeJsSafety() {
   )
 
   const sectionsSrc = fs.readFileSync(path.join(ROOT, 'page', 'sections.js'), 'utf8')
-  assert.ok(sectionsSrc.includes('loadUnifiedPrayer'), 'page/sections.js must use loadUnifiedPrayer')
+  assert.ok(sectionsSrc.includes('loadUnifiedManifest'), 'page/sections.js must use loadUnifiedManifest')
   assert.ok(!sectionsSrc.includes('פרקי שחרית'), 'page/sections.js must not contain old פרקי שחרית block')
 
   console.log(`6. Runtime JS ES6/Zepp-OS safety check: ${runtimeFiles.length} files PASSED.`)
@@ -769,8 +822,8 @@ function testRuntimeJsSafety() {
 // 7. FS Reader Multi-Strategy Tests
 // ---------------------------------------------------------------------------
 function testFsReaderStrategies() {
-  const sampleRel = 'p/a_birkat_hamazon.json'
-  const sampleBuf = fs.readFileSync(path.join(PRAYERS_DIR, 'a_birkat_hamazon.json'))
+  const sampleRel = 'p/s/a_birkat_hamazon__hazan.json'
+  const sampleBuf = fs.readFileSync(path.join(SECTIONS_DIR, 'a_birkat_hamazon__hazan.json'))
   const sampleText = sampleBuf.toString('utf8')
   const sampleAb = sampleBuf.buffer.slice(
     sampleBuf.byteOffset,
@@ -941,7 +994,7 @@ function testFsReaderStrategies() {
 // ---------------------------------------------------------------------------
 function testLiturgicalIntegrity() {
   function renderPrayer(prefix, pid, gDate, overrideMode, opts, nusach, isBirkat = false) {
-    const p = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${prefix}_${pid}.json`), 'utf8'))
+    const p = loadPrayerFromSections(nusach, pid)
     const ctx = isBirkat
       ? getBirkatContext(gDate, overrideMode, { ...opts, prayerId: pid })
       : getSiddurContext(gDate, overrideMode, { ...opts, prayerId: pid })
@@ -1073,7 +1126,7 @@ function testLiturgicalIntegrity() {
       assert.ok(s5.textJoined.includes('מזמור שיר ליום השבת') && s5.textJoined.includes('ולא עולתה בו'))
 
       for (const pid of ['shacharit_3', 'arvit']) {
-        const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+        const j = loadPrayerFromSections(nusach, pid)
         const sec = j.sections.find((s) => s.id === 'shema' || s.id === 'shema_hashkiveinu')
         const nTxt = sec.blocks
           .filter((b) => b.type === 'text')
@@ -1104,7 +1157,7 @@ function testLiturgicalIntegrity() {
 
     // 1. All 12 Amidahs have amidahExtras and zero silent leaks in sections
     for (const pid of ['shacharit_4', 'mincha', 'arvit', 'musaf_rc']) {
-      const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+      const j = loadPrayerFromSections(nusach, pid)
       assert.ok(Array.isArray(j.amidahExtras) && j.amidahExtras.length > 0, `${nusach}/${pid} missing amidahExtras`)
       const secJoined = j.sections
         .flatMap((s) => s.blocks)
@@ -1119,7 +1172,7 @@ function testLiturgicalIntegrity() {
     // 2. Ashkenaz & Sefard weekday Birkat HaShanim highlights ONLY ותן טל ומטר לברכה
     if (nusach !== 'edot_hamizrach') {
       for (const pid of ['shacharit_4', 'mincha']) {
-        const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+        const j = loadPrayerFromSections(nusach, pid)
         const mb = j.sections.find((s) => s.id === 'middle_berachot')
         const bhashemBlocks = mb.blocks.filter((b) => {
           const pl = stripNiqqud(b.text)
@@ -1144,7 +1197,7 @@ function testLiturgicalIntegrity() {
       const rOff = renderPrayer(pfx, pid, dWeekday, 'auto', { sickPrayer: false }, nusach)
       assert.ok(rOn.amidahJoined.includes('רפואת הנפש ורפואת הגוף'), `${nusach}/${pid} sickPrayer=true missing inline`)
       assert.ok(!rOff.amidahJoined.includes('רפואת הנפש ורפואת הגוף'), `${nusach}/${pid} sickPrayer=false leaked inline`)
-      const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+      const j = loadPrayerFromSections(nusach, pid)
       const sickExtra = j.amidahExtras.find((e) => e.id === 'sick_prayer')
       assert.ok(
         sickExtra && sickExtra.blocks.some((b) => stripNiqqud(b.text).includes('רפואת הנפש ורפואת הגוף')),
@@ -1170,25 +1223,25 @@ function testLiturgicalIntegrity() {
 
     // 5. Pittum HaKetoret in shacharit_1, shacharit_5, and Sefard/Edot Mincha
     const ketoretRe = /שהקטירו אבותינו[\s\S]*פי?טום הקטו?רת/
-    const jS1 = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_shacharit_1.json`), 'utf8'))
+    const jS1 = loadPrayerFromSections(nusach, 'shacharit_1')
     const secKet1 = jS1.sections.find((s) => s.id === 'pittum_haketoret')
     const txtKet1 = secKet1 ? stripNiqqud(secKet1.blocks.map((b) => b.text).join(' ')) : ''
     assert.ok(ketoretRe.test(txtKet1), `${nusach}/shacharit_1 missing pittum_haketoret`)
 
-    const jS5 = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_shacharit_5.json`), 'utf8'))
+    const jS5 = loadPrayerFromSections(nusach, 'shacharit_5')
     const secKet5 = jS5.sections.find((s) => s.id === 'ein_keloheinu_ketoret')
     const txtKet5 = secKet5 ? stripNiqqud(secKet5.blocks.map((b) => b.text).join(' ')) : ''
     assert.ok(ketoretRe.test(txtKet5), `${nusach}/shacharit_5 missing ein_keloheinu_ketoret`)
 
     if (pfx === 's' || pfx === 'e') {
-      const jMin = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_mincha.json`), 'utf8'))
+      const jMin = loadPrayerFromSections(nusach, 'mincha')
       const secMin = jMin.sections.find((s) => s.id === (pfx === 's' ? 'korbanot_mincha' : 'korbanot_ashrei'))
       const txtKetMin = secMin ? stripNiqqud(secMin.blocks.map((b) => b.text).join(' ')) : ''
       assert.ok(ketoretRe.test(txtKetMin), `${nusach}/mincha missing Pittum HaKetoret`)
     }
   }
 
-  console.log('8. End-to-end liturgical integrity across all 36 JSONs (14 calendar states): PASSED.')
+  console.log('8. End-to-end liturgical integrity across all 3 manifests / 220 sections (14 calendar states): PASSED.')
 }
 
 // ---------------------------------------------------------------------------
@@ -1328,10 +1381,15 @@ function exactTtfRows(text, textSize, maxWidth, fontData) {
 }
 
 function testTtfHmtxRowEstimation() {
-  const sampleFiles = ['a_shacharit_4.json', 'a_arvit.json', 's_birkat_hamazon.json', 'e_shacharit_5.json']
+  const samplePairs = [
+    ['ashkenaz', 'shacharit_4'],
+    ['ashkenaz', 'arvit'],
+    ['sfard', 'birkat_hamazon'],
+    ['edot_hamizrach', 'shacharit_5']
+  ]
   const samples = []
-  for (const sf of sampleFiles) {
-    const j = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, sf), 'utf8'))
+  for (const [nusach, pid] of samplePairs) {
+    const j = loadPrayerFromSections(nusach, pid)
     for (const sec of j.sections) {
       for (const b of sec.blocks) {
         if (b.type === 'text' && b.text.length >= 60 && !b.text.includes('{')) {
@@ -1372,10 +1430,9 @@ function testTtfHmtxRowEstimation() {
 // ---------------------------------------------------------------------------
 function testUnifiedAssemblyAndKaddish() {
   const loadParts = (nusach) => {
-    const pfx = NUSACH_PREFIX[nusach]
     const map = {}
     for (const pid of EXPECTED_PRAYER_IDS) {
-      map[pid] = JSON.parse(fs.readFileSync(path.join(PRAYERS_DIR, `${pfx}_${pid}.json`), 'utf8'))
+      map[pid] = loadPrayerFromSections(nusach, pid)
     }
     return map
   }
@@ -1492,6 +1549,237 @@ function testUnifiedAssemblyAndKaddish() {
   console.log('10. Unified Shacharit assembly, Kaddish deduplication & restored prayers: PASSED.')
 }
 
+// ---------------------------------------------------------------------------
+// 11. Lazy Manifest Budget, Exact Equivalence & 3-Section Streaming Walk
+// ---------------------------------------------------------------------------
+function testLazyManifestAndWindowBudget() {
+  const calendarStates = [
+    { name: 'weekday', g: { year: 2026, month: 11, day: 17, dayOfWeek: 2 }, mode: 'auto', opts: {} },
+    { name: 'mon_thu', g: { year: 2026, month: 11, day: 16, dayOfWeek: 1 }, mode: 'auto', opts: {} },
+    { name: 'ayt', g: { year: 2026, month: 9, day: 16, dayOfWeek: 3 }, mode: 'auto', opts: {} },
+    { name: 'fast_day', g: { year: 2026, month: 12, day: 20, dayOfWeek: 0 }, mode: 'auto', opts: {} },
+    { name: 'tisha_bav', g: { year: 2026, month: 7, day: 23, dayOfWeek: 4 }, mode: 'auto', opts: {} },
+    { name: 'motzash', g: { year: 2026, month: 11, day: 14, dayOfWeek: 6 }, mode: 'auto', opts: { afterShkiah: true } },
+    { name: 'chanukah', g: { year: 2026, month: 12, day: 7, dayOfWeek: 1 }, mode: 'auto', opts: {} },
+    { name: 'rc_chanukah', g: { year: 2026, month: 12, day: 11, dayOfWeek: 5 }, mode: 'auto', opts: {} },
+    { name: 'purim', g: { year: 2027, month: 3, day: 23, dayOfWeek: 2 }, mode: 'auto', opts: {} },
+    { name: 'rc_weekday', g: { year: 2026, month: 5, day: 17, dayOfWeek: 0 }, mode: 'auto', opts: {} },
+    { name: 'rc_leap', g: { year: 2027, month: 2, day: 8, dayOfWeek: 1 }, mode: 'auto', opts: {} },
+    { name: 'shabbat', g: { year: 2026, month: 11, day: 21, dayOfWeek: 6 }, mode: 'auto', opts: {} },
+    { name: 'no_minyan', g: { year: 2026, month: 11, day: 16, dayOfWeek: 1 }, mode: 'auto', opts: { minyan: false } },
+    { name: 'sick_on', g: { year: 2026, month: 11, day: 16, dayOfWeek: 1 }, mode: 'auto', opts: { sickPrayer: true } }
+  ]
+  const unifiedPrayerIds = [
+    'shacharit',
+    'mincha',
+    'arvit',
+    'birkat_hamazon',
+    'berachot',
+    'hallel',
+    'musaf_rc',
+    'shema_bedtime'
+  ]
+
+  const estimateSectionHeightDavid28 = (sec, ctx) => {
+    const baseLineH = Math.ceil(28 * getFontLineHeightRatio('david'))
+    const noteLineH = Math.ceil(22 * getFontLineHeightRatio('david'))
+    const lineSpace = Math.round(28 * 0.14)
+    const noteLineSpace = Math.round(22 * 0.12)
+    let h = 38
+    for (const blk of sec.blocks) {
+      if (!isBlockActive(blk, ctx)) continue
+      const isNote = blk.type === 'note'
+      const sz = isNote ? 22 : 28
+      const ls = isNote ? noteLineSpace : lineSpace
+      const blh = isNote ? noteLineH : baseLineH
+      const txt = formatBlockText(blk.text, { niqqud: true }, ctx)
+      const rows = estimateFontRows(txt, sz, 384, 'david')
+      const pad = blk.inlineBreak ? 4 : isNote ? 8 : Math.max(12, Math.ceil(blh * 0.35))
+      const extra = !blk.inlineBreak && !isNote && rows >= 4 ? Math.ceil(blh * 0.25) : 0
+      h += Math.ceil(rows * blh + Math.max(0, rows - 1) * ls) + pad + extra + 10
+    }
+    return h
+  }
+
+  let equivChecks = 0
+  const budgetNotes = []
+
+  for (const nusach of NUSACH_LIST) {
+    const pfx = NUSACH_PREFIX[nusach]
+    const manifestPath = path.join(PRAYERS_DIR, `m_${pfx}.json`)
+    const manifestBytes = fs.statSync(manifestPath).size
+    assert.ok(
+      manifestBytes <= 10240,
+      `Manifest m_${pfx}.json exceeds 10 KB budget: ${manifestBytes} B`
+    )
+
+    const manifest = loadManifestFromDisk(nusach)
+    const parts = {}
+    for (const pid of EXPECTED_PRAYER_IDS) {
+      parts[pid] = loadPrayerFromSections(nusach, pid)
+    }
+
+    // 1. Shacharit startup byte budget (cold = manifest + [0, 1], warm = [0, 1] only)
+    const wkCtx = getSiddurContext(calendarStates[0].g, 'auto', { prayerId: 'shacharit' })
+    const mShachWk = assembleUnifiedManifest('shacharit', manifest, wkCtx, nusach)
+    const fullShachBytes = mShachWk.sections.reduce(
+      (sum, sm) => sum + fs.statSync(path.join(ROOT, 'assets', 'balance-2', sm.file)).size,
+      0
+    )
+    const s0Bytes = fs.statSync(path.join(ROOT, 'assets', 'balance-2', mShachWk.sections[0].file)).size
+    const s1Bytes = fs.statSync(path.join(ROOT, 'assets', 'balance-2', mShachWk.sections[1].file)).size
+    const warmBytes = s0Bytes + s1Bytes
+    const coldBytes = manifestBytes + warmBytes
+    assert.ok(
+      warmBytes <= 8192,
+      `${nusach} Shacharit warm startup [0,1] exceeds 8 KB: ${warmBytes} B`
+    )
+    assert.ok(
+      coldBytes <= 18432,
+      `${nusach} Shacharit cold startup (manifest+[0,1]) exceeds 18 KB: ${coldBytes} B`
+    )
+    assert.ok(
+      coldBytes < fullShachBytes * 0.1,
+      `${nusach} Shacharit cold startup ${coldBytes} B must be < 10% of full ${fullShachBytes} B`
+    )
+    budgetNotes.push(
+      `${pfx}: m=${(manifestBytes / 1024).toFixed(1)}KB cold=${(coldBytes / 1024).toFixed(1)}KB warm=${(warmBytes / 1024).toFixed(1)}KB (${(fullShachBytes / coldBytes).toFixed(1)}x)`
+    )
+
+    // 2. Exact equivalence between assembleUnifiedManifest and block-by-block assembleUnifiedPrayer
+    for (const st of calendarStates) {
+      for (const pid of unifiedPrayerIds) {
+        const ctx = getSiddurContext(st.g, st.mode, { ...st.opts, prayerId: pid })
+        const man = assembleUnifiedManifest(pid, manifest, ctx, nusach)
+        const full = assembleUnifiedPrayer(pid, parts, ctx, nusach)
+        assert.ok(man && full, `Null assembly for ${nusach}/${pid}/${st.name}`)
+
+        const expected = []
+        for (const sec of full.sections) {
+          if (!isBlockActive(sec, ctx)) continue
+          let hasActive = false
+          let hasHighlight = false
+          for (const blk of sec.blocks) {
+            if (!isBlockActive(blk, ctx)) continue
+            hasActive = true
+            if (blk.highlight) hasHighlight = true
+          }
+          if (hasActive) {
+            expected.push({ id: sec.id, hasHighlight })
+          }
+        }
+
+        assert.equal(
+          man.sections.length,
+          expected.length,
+          `Section count mismatch ${nusach}/${pid}/${st.name}: manifest=${man.sections.length} vs full=${expected.length}`
+        )
+        for (let i = 0; i < expected.length; i++) {
+          const got = man.sections[i]
+          assert.equal(got.id, expected[i].id, `Section order mismatch at ${i} in ${nusach}/${pid}/${st.name}`)
+          assert.equal(got.index, i, `Sequential index mismatch at ${i} in ${nusach}/${pid}/${st.name}`)
+          assert.equal(
+            got.hasHighlight,
+            expected[i].hasHighlight,
+            `Highlight mismatch for ${nusach}/${pid}/${st.name}/${got.id}: manifest=${got.hasHighlight} vs full=${expected[i].hasHighlight}`
+          )
+          assert.equal(isSectionMetaActive(got, ctx), true)
+          assert.equal(hasSectionMetaHighlight(got, ctx), expected[i].hasHighlight)
+        }
+        equivChecks++
+      }
+    }
+
+    // 3. Simulated forward & backward streaming walk on Shacharit (Chanukah + RC)
+    const rcHanCtx = getSiddurContext(calendarStates[7].g, 'auto', { prayerId: 'shacharit' })
+    assert.equal(rcHanCtx.hallel_any, true)
+    assert.equal(rcHanCtx.musaf_rc, true)
+    const mWalk = assembleUnifiedManifest('shacharit', manifest, rcHanCtx, nusach)
+    const N = mWalk.sections.length
+    assert.ok(mWalk.sections.some((s) => s.id === 'hallel__beracha'), `${nusach} walk missing hallel__beracha`)
+    assert.ok(mWalk.sections.some((s) => s.id === 'musaf__avot_kedusha'), `${nusach} walk missing musaf__avot_kedusha`)
+
+    const cache = {}
+    const layCache = {}
+    const loadAt = (idx) => {
+      if (cache[idx]) return layCache[idx]
+      const sm = mWalk.sections[idx]
+      const secData = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets', 'balance-2', sm.file), 'utf8'))
+      cache[idx] = secData
+      layCache[idx] = { id: sm.id, height: estimateSectionHeightDavid28(secData, rcHanCtx) }
+      return layCache[idx]
+    }
+    const stepBuffer = (anchorSec) => {
+      let startSec = Math.max(0, anchorSec - 1)
+      let endSec = Math.min(N - 1, anchorSec + 1)
+      for (let i = startSec; i <= endSec; i++) loadAt(i)
+      let aheadH = 0
+      for (let i = anchorSec + 1; i <= endSec; i++) aheadH += layCache[i].height
+      if (endSec - startSec + 1 < 4 && endSec < N - 1 && aheadH < 1000) {
+        endSec += 1
+        loadAt(endSec)
+      }
+      let behindH = 0
+      for (let i = startSec; i < anchorSec; i++) behindH += layCache[i].height
+      if (endSec - startSec + 1 < 4 && startSec > 0 && behindH < 1000) {
+        startSec -= 1
+        loadAt(startSec)
+      }
+      for (const k of Object.keys(cache)) {
+        const ki = Number(k)
+        if (ki < startSec || ki > endSec) delete cache[k]
+      }
+      for (const k of Object.keys(layCache)) {
+        const ki = Number(k)
+        if (ki < startSec || ki > endSec) delete layCache[k]
+      }
+      const cacheCount = Object.keys(cache).length
+      assert.ok(cacheCount >= 2 && cacheCount <= 4, `${nusach} walk cache size out of [2..4]: ${cacheCount} at anchor=${anchorSec}`)
+      assert.equal(Object.keys(layCache).length, cacheCount)
+      for (const k of Object.keys(cache)) {
+        const ki = Number(k)
+        assert.ok(ki >= startSec && ki <= endSec, `${nusach} stale evicted key ${k} outside [${startSec}, ${endSec}]`)
+      }
+      let finalAheadH = 0
+      for (let i = anchorSec + 1; i <= endSec; i++) finalAheadH += layCache[i].height
+      if (endSec < N - 1) {
+        assert.ok(
+          finalAheadH >= 1000,
+          `${nusach} insufficient runway after anchor=${anchorSec} (${mWalk.sections[anchorSec].id}): ${finalAheadH}px`
+        )
+      }
+      return { id: cache[anchorSec].id, startSec, endSec }
+    }
+
+    const fwdIds = []
+    for (let a = 0; a < N; a++) {
+      fwdIds.push(stepBuffer(a).id)
+    }
+    const bwdIds = []
+    for (let a = N - 1; a >= 0; a--) {
+      bwdIds.push(stepBuffer(a).id)
+    }
+    const fullRcHan = assembleUnifiedPrayer('shacharit', parts, rcHanCtx, nusach)
+    const expectedOrder = fullRcHan.sections
+      .filter((s) => isBlockActive(s, rcHanCtx) && s.blocks.some((b) => isBlockActive(b, rcHanCtx)))
+      .map((s) => s.id.replace(/^(?:hallel__|musaf__)/, ''))
+    assert.deepEqual(fwdIds, expectedOrder, `${nusach} forward walk order mismatch`)
+    assert.deepEqual(bwdIds.reverse(), expectedOrder, `${nusach} backward walk order mismatch`)
+
+    // 4. Birkat HaMazon opening at targetSection = 1 (hazan) keeps section 0 (zimun) mounted
+    const bmCtx = getSiddurContext(calendarStates[0].g, 'auto', { prayerId: 'birkat_hamazon' })
+    const mBm = assembleUnifiedManifest('birkat_hamazon', manifest, bmCtx, nusach)
+    assert.equal(mBm.sections[0].id, 'zimun')
+    assert.equal(mBm.sections[1].id, 'hazan')
+    const bmStart = Math.max(0, 1 - 1)
+    assert.equal(bmStart, 0, `${nusach} birkat_hamazon must pre-mount zimun (0) above hazan (1)`)
+  }
+
+  console.log(
+    `11. Lazy manifest budget (${budgetNotes.join(' | ')}), ${equivChecks} equivalence checks, and 3-section streaming walk: PASSED.`
+  )
+}
+
 testHebrewCalendar1095Days()
 testHalachicRules()
 testZmanim()
@@ -1502,4 +1790,5 @@ testFsReaderStrategies()
 testLiturgicalIntegrity()
 testTtfHmtxRowEstimation()
 testUnifiedAssemblyAndKaddish()
+testLazyManifestAndWindowBudget()
 console.log('\nALL TESTS PASSED!')

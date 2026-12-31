@@ -21,7 +21,8 @@ import { px } from '@zos/utils'
 import { getSiddurContext, isBlockActive } from '../utils/hebrew-calendar'
 import { getCityCoords, getTzOffsetHours, computeZmanim } from '../utils/zmanim'
 import {
-  loadUnifiedPrayer,
+  loadUnifiedManifest,
+  loadSectionAsset,
   normalizePrayerId,
   getLastLoadError
 } from '../utils/prayer-loader'
@@ -41,6 +42,9 @@ const REBASE_BOTTOM = 2400
 const MOUNT_PAD = 140
 const BG_STRIP_COUNT = 6
 const BG_STRIP_H = 2048
+const SHORT_AHEAD_RUNWAY = 1000
+const SHORT_BEHIND_RUNWAY = 1000
+const SHIFT_HYSTERESIS = 120
 
 function readWatchDateTime() {
   try {
@@ -218,33 +222,52 @@ Page({
     this.prayerId = normalizePrayerId(this.rawPrayerId)
     this.legacyChapterId = this.rawPrayerId !== this.prayerId ? this.rawPrayerId : null
     this.jumpToLast = parsed.section === 'last'
+    this.targetSectionId =
+      typeof parsed.sectionId === 'string' && parsed.sectionId ? parsed.sectionId : ''
+    this.explicitSection = typeof parsed.section === 'number' ? parsed.section : null
     this.targetSection =
       typeof parsed.section === 'number'
         ? parsed.section
         : this.prayerId === 'birkat_hamazon' && !this.jumpToLast
           ? 1
           : 0
+    this.initialSectionOffsetY =
+      typeof parsed.sectionOffsetY === 'number' && parsed.sectionOffsetY >= 0
+        ? parsed.sectionOffsetY
+        : null
     this.initialScrollY =
       typeof parsed.scrollY === 'number' && parsed.scrollY > 0 ? parsed.scrollY : null
     this.initialExtrasOpen = Boolean(parsed.extrasOpen)
+    this.initialExtrasApplied = false
 
     this.settings = null
     this.theme = null
     this.fontProp = undefined
     this.ctx = null
-    this.prayer = null
+    this.manifest = null
+    this.sections = []
     this.bodyLineH = 48
     this.noteLineH = 38
     this.pxScale = px(100) / 100 || 1
 
     this.extrasOpenMap = {}
-    this.items = []
+    this.sectionCache = {}
+    this.sectionLayoutCache = {}
+    this.headerItems = []
+    this.headerHeight = 136
+    this.footerItems = []
+    this.footerHeight = 260
+
+    this.anchorSec = 0
+    this.bufStartSec = 0
+    this.bufEndSec = 0
+    this.bufSections = []
+    this.bufItems = []
+    this.bufHeight = 0
+    this.maxBufScrollY = 0
+
     this.mountedWidgets = []
     this.bgStrips = []
-    this.renderedSections = []
-    this.sectionOffsets = {}
-    this.totalHeight = 0
-    this.maxGlobalScrollY = 0
     this.winStart = 0
     this.winEnd = 0
     this.renderGen = 0
@@ -274,7 +297,7 @@ Page({
     }
   },
 
-  getCurrentGlobalY() {
+  getCurrentBufY() {
     let localTop = 0
     try {
       const rawTop = getScrollTop()
@@ -282,54 +305,73 @@ Page({
         localTop = Math.round(Math.abs(rawTop) / this.pxScale)
       }
     } catch (e) {}
-    return Math.max(0, Math.min(this.maxGlobalScrollY, this.winStart + localTop))
+    return Math.max(0, Math.min(this.maxBufScrollY, this.winStart + localTop))
+  },
+
+  findBufSectionForY(probeY) {
+    const list = this.bufSections
+    if (!list || list.length === 0) return null
+    let picked = list[0]
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].offsetY <= probeY) {
+        picked = list[i]
+      } else {
+        break
+      }
+    }
+    return picked
+  },
+
+  getActiveScrollAnchor(lookAhead) {
+    const curBufY = this.getCurrentBufY()
+    const probe = curBufY + (typeof lookAhead === 'number' ? lookAhead : 180)
+    const entry = this.findBufSectionForY(probe)
+    if (!entry) {
+      return {
+        bufY: curBufY,
+        secIdx: this.anchorSec,
+        secId: '',
+        secTitle: '',
+        offsetInSec: 0
+      }
+    }
+    return {
+      bufY: curBufY,
+      secIdx: entry.index,
+      secId: entry.id,
+      secTitle: entry.title,
+      offsetInSec: curBufY - entry.offsetY
+    }
   },
 
   persistCurrentScroll() {
     if (this.skipBookmarkSave || !this.prayerId || !this.dateKey) return
+    if (!this.bufSections || this.bufSections.length === 0) return
     try {
-      const scrolledY = this.getCurrentGlobalY()
-      if (scrolledY < 80) return
-
-      let sectionTitle = ''
-      for (let i = 0; i < this.renderedSections.length; i++) {
-        if (this.renderedSections[i].offsetY <= scrolledY + 80) {
-          sectionTitle = this.renderedSections[i].title
-        }
-      }
+      const anchor = this.getActiveScrollAnchor(80)
+      if (this.bufStartSec === 0 && anchor.bufY < 80) return
 
       saveBookmark({
         prayerId: this.prayerId,
         nusach: this.activeNusach,
-        scrollY: scrolledY,
+        scrollY: Math.max(80, anchor.bufY),
+        sectionId: anchor.secId,
+        sectionIndex: anchor.secIdx,
+        sectionOffsetY: Math.max(0, anchor.offsetInSec),
         title: this.prayerTitle,
-        sectionTitle,
+        sectionTitle: anchor.secTitle,
         dateKey: this.dateKey
       })
     } catch (e) {}
   },
 
-  buildLayoutItems() {
+  buildHeaderAndFooter() {
     const settings = this.settings
     const theme = this.theme
     const fontProp = this.fontProp
-    const ctx = this.ctx
-    const prayer = this.prayer
-    const sections = prayer.sections
+    const prayerGroup = (this.manifest && this.manifest.group) || ''
 
-    const textWidth = 384
-    const textX = 46
-    const noteTextSize = Math.max(22, settings.textSize - 6)
-    const lineSpace = Math.round(settings.textSize * 0.14)
-    const noteLineSpace = Math.round(noteTextSize * 0.12)
-    const bodyLineH = this.bodyLineH
-    const noteLineH = this.noteLineH
-
-    const items = []
-    const renderedSections = []
-    const sectionOffsets = {}
-
-    // Top prayer header
+    const headerItems = []
     const pageHeaderProps = {
       x: px(76),
       w: px(328),
@@ -339,12 +381,11 @@ Page({
       align_h: align.CENTER_H,
       align_v: align.CENTER_V,
       text_style: text_style.ELLIPSIS,
-      text: uiLabel(prayer.title || '', settings, 24)
+      text: uiLabel(this.prayerTitle || '', settings, 24)
     }
     if (fontProp) pageHeaderProps.font = fontProp
-    items.push({ kind: 'text', y: 40, h: 38, props: pageHeaderProps })
+    headerItems.push({ kind: 'text', y: 40, h: 38, props: pageHeaderProps })
 
-    // Quick Sections pill right below title
     const quickSecProps = {
       x: px(130),
       w: px(220),
@@ -360,57 +401,145 @@ Page({
           url: 'page/sections',
           params: JSON.stringify({
             prayer: this.prayerId,
-            group: prayer.group || ''
+            group: prayerGroup
           })
         })
       }
     }
     if (fontProp) quickSecProps.font = fontProp
-    items.push({ kind: 'button', y: 82, h: 42, props: quickSecProps })
+    headerItems.push({ kind: 'button', y: 82, h: 42, props: quickSecProps })
 
-    let cursorY = 136
-    let renderedCount = 0
+    this.headerItems = headerItems
+    this.headerHeight = 136
 
-    for (let s = 0; s < sections.length; s++) {
-      const section = sections[s]
-      if (!isBlockActive(section, ctx)) continue
+    const footerItems = []
+    let fy = 14
 
-      const activeBlocks = []
-      for (let i = 0; i < section.blocks.length; i++) {
-        if (isBlockActive(section.blocks[i], ctx)) {
-          activeBlocks.push(section.blocks[i])
-        }
+    const finishBtnProps = {
+      x: px(72),
+      w: px(336),
+      h: px(72),
+      radius: px(36),
+      normal_color: theme.accentBtn,
+      press_color: theme.accentPress,
+      color: theme.accentBtnText,
+      text_size: px(28),
+      text: uiLabel('סיום', settings, 14),
+      click_func: () => {
+        this.skipBookmarkSave = true
+        clearBookmark()
+        back()
       }
-      if (activeBlocks.length === 0) continue
+    }
+    if (fontProp) finishBtnProps.font = fontProp
+    footerItems.push({ kind: 'button', y: fy, h: 72, props: finishBtnProps })
+    fy += 86
 
-      if (renderedCount > 0) {
-        cursorY += 12
-        items.push({
-          kind: 'rect',
-          y: cursorY,
-          h: 2,
-          props: {
-            x: px(110),
-            w: px(260),
-            h: px(2),
-            color: theme.divider
-          }
+    const sectionsBtnProps = {
+      x: px(246),
+      w: px(178),
+      h: px(60),
+      radius: px(30),
+      normal_color: theme.btn,
+      press_color: theme.btnPress,
+      color: theme.muted,
+      text_size: px(24),
+      text: uiLabel('מקטעים', settings, 14),
+      click_func: () => {
+        replace({
+          url: 'page/sections',
+          params: JSON.stringify({
+            prayer: this.prayerId,
+            group: prayerGroup
+          })
         })
-        cursorY += 12
-        sectionOffsets[s] = cursorY
-      } else {
-        sectionOffsets[s] = 0
       }
+    }
+    if (fontProp) sectionsBtnProps.font = fontProp
+    footerItems.push({ kind: 'button', y: fy, h: 60, props: sectionsBtnProps })
 
-      renderedSections.push({
-        index: s,
-        id: section.id,
-        title: section.title,
-        sourceChapter: section.sourceChapter || '',
-        offsetY: cursorY
-      })
+    const settingsBtnProps = {
+      x: px(56),
+      w: px(178),
+      h: px(60),
+      radius: px(30),
+      normal_color: theme.btn,
+      press_color: theme.btnPress,
+      color: theme.muted,
+      text_size: px(24),
+      text: uiLabel('הגדרות', settings, 14),
+      click_func: () => {
+        const anchor = this.getActiveScrollAnchor(80)
+        replace({
+          url: 'page/settings',
+          params: JSON.stringify({
+            returnPrayer: this.prayerId,
+            returnSection: anchor.secIdx,
+            returnSectionId: anchor.secId,
+            returnSectionOffsetY: Math.max(0, anchor.offsetInSec),
+            returnScrollY: anchor.bufY
+          })
+        })
+      }
+    }
+    if (fontProp) settingsBtnProps.font = fontProp
+    footerItems.push({ kind: 'button', y: fy, h: 60, props: settingsBtnProps })
+    fy += 60
 
-      // Per-section amidahExtras collapsible tray (in-place toggle without page replace)
+    this.footerItems = footerItems
+    this.footerHeight = fy + 100
+  },
+
+  ensureSectionData(idx) {
+    if (this.sectionCache[idx]) return this.sectionCache[idx]
+    const meta = this.sections[idx]
+    if (!meta || !meta.file) return null
+    const data = loadSectionAsset(meta.file)
+    if (!data || !Array.isArray(data.blocks)) return null
+    if (
+      this.initialExtrasOpen &&
+      !this.initialExtrasApplied &&
+      Array.isArray(data.amidahExtras) &&
+      data.amidahExtras.length > 0
+    ) {
+      this.extrasOpenMap[meta.id] = true
+      this.initialExtrasApplied = true
+    }
+    this.sectionCache[idx] = data
+    return data
+  },
+
+  ensureSectionLayout(idx) {
+    if (this.sectionLayoutCache[idx]) return this.sectionLayoutCache[idx]
+    const meta = this.sections[idx]
+    const section = this.ensureSectionData(idx)
+    if (!meta || !section) return null
+
+    const settings = this.settings
+    const theme = this.theme
+    const fontProp = this.fontProp
+    const ctx = this.ctx
+
+    const textWidth = 384
+    const textX = 46
+    const noteTextSize = Math.max(22, settings.textSize - 6)
+    const lineSpace = Math.round(settings.textSize * 0.14)
+    const noteLineSpace = Math.round(noteTextSize * 0.12)
+    const bodyLineH = this.bodyLineH
+    const noteLineH = this.noteLineH
+
+    const activeBlocks = []
+    for (let i = 0; i < section.blocks.length; i++) {
+      if (isBlockActive(section.blocks[i], ctx)) {
+        activeBlocks.push(section.blocks[i])
+      }
+    }
+
+    const items = []
+    let cursorY = 0
+
+    if (activeBlocks.length > 0) {
+      // Per-section amidahExtras collapsible tray (in-place toggle invalidating only this section)
       if (Array.isArray(section.amidahExtras) && section.amidahExtras.length > 0) {
         const activeExtras = []
         for (let e = 0; e < section.amidahExtras.length; e++) {
@@ -428,7 +557,7 @@ Page({
         }
 
         if (activeExtras.length > 0) {
-          const secId = section.id
+          const secId = meta.id
           const isOpen = Boolean(this.extrasOpenMap[secId])
           const trayLabel = isOpen ? '- תוספות לעמידה' : '+ תוספות לעמידה'
           const trayBtnProps = {
@@ -442,10 +571,10 @@ Page({
             text_size: px(20),
             text: uiLabel(trayLabel, settings, 22),
             click_func: () => {
-              const curY = this.getCurrentGlobalY()
+              const anchor = this.getActiveScrollAnchor(80)
               this.extrasOpenMap[secId] = !this.extrasOpenMap[secId]
-              this.buildLayoutItems()
-              this.renderWindow(curY, true)
+              delete this.sectionLayoutCache[idx]
+              this.rebuildBuffer(anchor.secIdx, anchor.offsetInSec, true, anchor.secIdx)
             }
           }
           if (fontProp) trayBtnProps.font = fontProp
@@ -531,12 +660,11 @@ Page({
         align_h: align.CENTER_H,
         align_v: align.CENTER_V,
         text_style: text_style.ELLIPSIS,
-        text: uiLabel(section.title, settings, 24)
+        text: uiLabel(meta.title || section.title || '', settings, 24)
       }
       if (fontProp) titleProps.font = fontProp
       items.push({ kind: 'text', y: cursorY, h: 34, props: titleProps })
       cursorY += 38
-      renderedCount += 1
 
       for (let i = 0; i < activeBlocks.length; i++) {
         const block = activeBlocks[i]
@@ -613,88 +741,177 @@ Page({
       }
     }
 
-    cursorY += 14
-
-    // Bottom finish action (no chapter walls in unified one-pager)
-    const finishBtnProps = {
-      x: px(72),
-      w: px(336),
-      h: px(72),
-      radius: px(36),
-      normal_color: theme.accentBtn,
-      press_color: theme.accentPress,
-      color: theme.accentBtnText,
-      text_size: px(28),
-      text: uiLabel('סיום', settings, 14),
-      click_func: () => {
-        this.skipBookmarkSave = true
-        clearBookmark()
-        back()
-      }
+    const layout = {
+      idx: idx,
+      id: meta.id,
+      title: meta.title || section.title || '',
+      height: cursorY,
+      items: items
     }
-    if (fontProp) finishBtnProps.font = fontProp
-    items.push({ kind: 'button', y: cursorY, h: 72, props: finishBtnProps })
-    cursorY += 86
-
-    // Utility row: Sections & Settings
-    const sectionsBtnProps = {
-      x: px(246),
-      w: px(178),
-      h: px(60),
-      radius: px(30),
-      normal_color: theme.btn,
-      press_color: theme.btnPress,
-      color: theme.muted,
-      text_size: px(24),
-      text: uiLabel('מקטעים', settings, 14),
-      click_func: () => {
-        replace({
-          url: 'page/sections',
-          params: JSON.stringify({
-            prayer: this.prayerId,
-            group: prayer.group || ''
-          })
-        })
-      }
-    }
-    if (fontProp) sectionsBtnProps.font = fontProp
-    items.push({ kind: 'button', y: cursorY, h: 60, props: sectionsBtnProps })
-
-    const settingsBtnProps = {
-      x: px(56),
-      w: px(178),
-      h: px(60),
-      radius: px(30),
-      normal_color: theme.btn,
-      press_color: theme.btnPress,
-      color: theme.muted,
-      text_size: px(24),
-      text: uiLabel('הגדרות', settings, 14),
-      click_func: () => {
-        const curY = this.getCurrentGlobalY()
-        replace({
-          url: 'page/settings',
-          params: JSON.stringify({
-            returnPrayer: this.prayerId,
-            returnSection: this.targetSection,
-            returnScrollY: curY
-          })
-        })
-      }
-    }
-    if (fontProp) settingsBtnProps.font = fontProp
-    items.push({ kind: 'button', y: cursorY, h: 60, props: settingsBtnProps })
-
-    cursorY += 60
-
-    this.items = items
-    this.renderedSections = renderedSections
-    this.sectionOffsets = sectionOffsets
-    this.totalHeight = cursorY + 100
-    this.maxGlobalScrollY = Math.max(0, this.totalHeight - 480)
+    this.sectionLayoutCache[idx] = layout
+    return layout
   },
 
-  renderWindow(targetGlobalY, isJump) {
+  rebuildBuffer(anchorSec, offsetInAnchor, isJump, keepSecIdx, rawBufYOverride) {
+    const N = this.sections.length
+    if (N === 0) return
+
+    const safeAnchor = Math.max(0, Math.min(N - 1, anchorSec))
+    let startSec = Math.max(0, safeAnchor - 1)
+    let endSec = Math.min(N - 1, safeAnchor + 1)
+
+    for (let i = startSec; i <= endSec; i++) {
+      this.ensureSectionLayout(i)
+    }
+
+    // Short-section runway guard (cap buffer at <= 4 sections total)
+    let aheadH = 0
+    for (let i = safeAnchor + 1; i <= endSec; i++) {
+      const lay = this.sectionLayoutCache[i]
+      if (lay) aheadH += lay.height
+    }
+    if (endSec - startSec + 1 < 4 && endSec < N - 1 && aheadH < SHORT_AHEAD_RUNWAY) {
+      endSec += 1
+      this.ensureSectionLayout(endSec)
+    }
+
+    let behindH = 0
+    for (let i = startSec; i < safeAnchor; i++) {
+      const lay = this.sectionLayoutCache[i]
+      if (lay) behindH += lay.height
+    }
+    if (endSec - startSec + 1 < 4 && startSec > 0 && behindH < SHORT_BEHIND_RUNWAY) {
+      startSec -= 1
+      this.ensureSectionLayout(startSec)
+    }
+
+    // Evict all cached section data & layouts outside [startSec, endSec]
+    const dataKeys = Object.keys(this.sectionCache)
+    for (let i = 0; i < dataKeys.length; i++) {
+      const k = Number(dataKeys[i])
+      if (k < startSec || k > endSec) {
+        delete this.sectionCache[dataKeys[i]]
+      }
+    }
+    const layKeys = Object.keys(this.sectionLayoutCache)
+    for (let i = 0; i < layKeys.length; i++) {
+      const k = Number(layKeys[i])
+      if (k < startSec || k > endSec) {
+        delete this.sectionLayoutCache[layKeys[i]]
+      }
+    }
+
+    const bufItems = []
+    const bufSections = []
+    let cursorY = 0
+
+    // Include top header & jump-to-section pill only when buffer starts at section 0
+    if (startSec === 0) {
+      for (let i = 0; i < this.headerItems.length; i++) {
+        bufItems.push(this.headerItems[i])
+      }
+      cursorY = this.headerHeight
+    } else {
+      cursorY = 16
+    }
+
+    let placedCount = 0
+    for (let s = startSec; s <= endSec; s++) {
+      const lay = this.sectionLayoutCache[s]
+      if (!lay) continue
+
+      if (placedCount > 0) {
+        cursorY += 12
+        bufItems.push({
+          kind: 'rect',
+          y: cursorY,
+          h: 2,
+          props: {
+            x: px(110),
+            w: px(260),
+            h: px(2),
+            color: this.theme.divider
+          }
+        })
+        cursorY += 12
+      }
+
+      const secOffsetY = cursorY
+      bufSections.push({
+        index: s,
+        id: lay.id,
+        title: lay.title,
+        offsetY: secOffsetY,
+        height: lay.height
+      })
+
+      for (let i = 0; i < lay.items.length; i++) {
+        const it = lay.items[i]
+        bufItems.push({
+          kind: it.kind,
+          y: secOffsetY + it.y,
+          h: it.h,
+          props: it.props
+        })
+      }
+
+      cursorY += lay.height
+      placedCount += 1
+    }
+
+    // Include bottom Finish/Sections/Settings actions only when buffer reaches the end
+    if (endSec === N - 1) {
+      for (let i = 0; i < this.footerItems.length; i++) {
+        const fi = this.footerItems[i]
+        bufItems.push({
+          kind: fi.kind,
+          y: cursorY + fi.y,
+          h: fi.h,
+          props: fi.props
+        })
+      }
+      cursorY += this.footerHeight
+    } else {
+      cursorY += 24
+    }
+
+    this.anchorSec = safeAnchor
+    this.bufStartSec = startSec
+    this.bufEndSec = endSec
+    this.bufSections = bufSections
+    this.bufItems = bufItems
+    this.bufHeight = Math.max(480, cursorY)
+    this.maxBufScrollY = Math.max(0, this.bufHeight - 480)
+    this.targetSection = safeAnchor
+
+    let targetBufY = 0
+    if (typeof rawBufYOverride === 'number' && rawBufYOverride > 0) {
+      targetBufY = rawBufYOverride
+    } else {
+      const refIdx = typeof keepSecIdx === 'number' ? keepSecIdx : safeAnchor
+      let refEntry = null
+      for (let i = 0; i < bufSections.length; i++) {
+        if (bufSections[i].index === refIdx) {
+          refEntry = bufSections[i]
+          break
+        }
+      }
+      if (refEntry) {
+        if (typeof offsetInAnchor === 'number') {
+          targetBufY = refEntry.offsetY + offsetInAnchor
+        } else if (refIdx === 0 && startSec === 0) {
+          targetBufY = 0
+        } else {
+          targetBufY = Math.max(0, refEntry.offsetY - 42)
+        }
+      }
+    }
+
+    targetBufY = Math.max(0, Math.min(this.maxBufScrollY, Math.round(targetBufY)))
+    this.renderWindow(targetBufY, Boolean(isJump))
+  },
+
+  renderWindow(targetBufY, isJump) {
     if (this.isRebasing) return
     this.isRebasing = true
     this.renderGen += 1
@@ -702,15 +919,15 @@ Page({
     this.clearScrollTimers()
 
     try {
-      const gY = Math.max(0, Math.min(this.maxGlobalScrollY, Math.round(targetGlobalY || 0)))
+      const gY = Math.max(0, Math.min(this.maxBufScrollY, Math.round(targetBufY || 0)))
       let winStart = 0
-      let winEnd = this.totalHeight
-      if (this.totalHeight > WIN_SPAN) {
+      let winEnd = this.bufHeight
+      if (this.bufHeight > WIN_SPAN) {
         winStart = Math.max(
           0,
-          Math.min(this.totalHeight - WIN_SPAN, gY - Math.floor(WIN_SPAN / 2))
+          Math.min(this.bufHeight - WIN_SPAN, gY - Math.floor(WIN_SPAN / 2))
         )
-        winEnd = Math.min(this.totalHeight, winStart + WIN_SPAN)
+        winEnd = Math.min(this.bufHeight, winStart + WIN_SPAN)
       }
       const winLen = Math.max(480, winEnd - winStart)
 
@@ -724,7 +941,7 @@ Page({
 
       // Reposition reusable Light Mode background strips behind mounted widgets
       if (this.theme && this.theme.isLight && this.bgStrips.length > 0) {
-        const bgEnd = winEnd < this.totalHeight ? winLen + 360 : winLen
+        const bgEnd = winEnd < this.bufHeight ? winLen + 360 : winLen
         for (let k = 0; k < this.bgStrips.length; k++) {
           const strip = this.bgStrips[k]
           const by = -480 + k * BG_STRIP_H
@@ -756,8 +973,8 @@ Page({
       // Mount visible items within sliding window + pad
       const minY = winStart - MOUNT_PAD
       const maxY = winEnd + MOUNT_PAD
-      for (let i = 0; i < this.items.length; i++) {
-        const item = this.items[i]
+      for (let i = 0; i < this.bufItems.length; i++) {
+        const item = this.bufItems[i]
         if (item.y + item.h < minY || item.y > maxY) continue
 
         const wProps = {}
@@ -832,9 +1049,8 @@ Page({
     }
   },
 
-  checkRebase(fromComplete) {
+  checkScrollState(fromComplete) {
     if (this.isRebasing) return
-    if (this.winStart === 0 && this.winEnd >= this.totalHeight) return
     if (Date.now() - this.lastRebaseMs < 350) return
 
     let localTop = 0
@@ -853,16 +1069,56 @@ Page({
       this.prevRawTop = localTop
     }
 
+    const curBufY = Math.max(0, Math.min(this.maxBufScrollY, this.winStart + localTop))
+    const N = this.sections.length
+
+    // 1. Check seamless lazy section shift + eviction
+    if (this.bufSections.length > 0) {
+      const probeY = curBufY + 180
+      const curEntry = this.findBufSectionForY(probeY)
+      if (curEntry) {
+        const canShiftForward =
+          this.bufEndSec < N - 1 || this.bufStartSec < Math.max(0, curEntry.index - 1)
+        const canShiftBackward =
+          this.bufStartSec > 0 || this.bufEndSec > Math.min(N - 1, curEntry.index + 1)
+        const hyst = Math.min(SHIFT_HYSTERESIS, Math.floor(curEntry.height / 3))
+        const settled = fromComplete || this.sameTopTicks >= 1
+        const nearBufBottom = this.bufEndSec < N - 1 && this.bufHeight - (curBufY + 480) < 700
+        const nearBufTop = this.bufStartSec > 0 && curBufY < 500
+
+        if (
+          curEntry.index > this.anchorSec &&
+          canShiftForward &&
+          (nearBufBottom || (settled && probeY >= curEntry.offsetY + hyst))
+        ) {
+          this.rebuildBuffer(curEntry.index, curBufY - curEntry.offsetY, false, curEntry.index)
+          return
+        }
+
+        if (
+          curEntry.index < this.anchorSec &&
+          canShiftBackward &&
+          (nearBufTop || (settled && probeY <= curEntry.offsetY + curEntry.height - hyst))
+        ) {
+          this.rebuildBuffer(curEntry.index, curBufY - curEntry.offsetY, false, curEntry.index)
+          return
+        }
+      }
+    }
+
+    // 2. Check 9,000px LVGL sliding window rebase inside current buffer
+    if (this.winStart === 0 && this.winEnd >= this.bufHeight) return
+
     const winLen = Math.max(480, this.winEnd - this.winStart)
     const nearEdge =
       (this.winStart > 0 && localTop < 600) ||
-      (this.winEnd < this.totalHeight && localTop > winLen - 900)
+      (this.winEnd < this.bufHeight && localTop > winLen - 900)
     const inRebaseZone =
       (this.winStart > 0 && localTop < REBASE_TOP) ||
-      (this.winEnd < this.totalHeight && localTop > winLen - REBASE_BOTTOM)
+      (this.winEnd < this.bufHeight && localTop > winLen - REBASE_BOTTOM)
 
     if (nearEdge || (inRebaseZone && (fromComplete || this.sameTopTicks >= 1))) {
-      this.renderWindow(this.winStart + localTop, false)
+      this.renderWindow(curBufY, false)
     }
   },
 
@@ -884,7 +1140,7 @@ Page({
       } catch (e) {}
     }
 
-    // 1. Compute calendar context FIRST so unified prayer assembly picks Hallel/Musaf accurately
+    // 1. Compute calendar context FIRST so unified manifest picks Hallel/Musaf accurately
     const clock = readWatchDateTime()
     this.dateKey = `${clock.year}-${clock.month}-${clock.day}`
 
@@ -907,11 +1163,11 @@ Page({
     })
     this.ctx = ctx
 
-    // 2. Load unified prayer
-    const prayer = loadUnifiedPrayer(this.activeNusach, this.prayerId, ctx)
-    this.prayer = prayer
+    // 2. Load compact manifest only (instant startup)
+    const manifest = loadUnifiedManifest(this.activeNusach, this.prayerId, ctx)
+    this.manifest = manifest
 
-    if (!prayer || !Array.isArray(prayer.sections) || prayer.sections.length === 0) {
+    if (!manifest || !Array.isArray(manifest.sections) || manifest.sections.length === 0) {
       try {
         setScrollMode({ mode: SCROLL_MODE_FREE })
       } catch (e) {}
@@ -976,9 +1232,10 @@ Page({
       return
     }
 
-    this.prayerTitle = prayer.title || ''
+    this.sections = manifest.sections
+    this.prayerTitle = manifest.title || ''
 
-    // 3. Configure free scrolling with rebase callbacks (fallback if options unsupported)
+    // 3. Configure free scrolling with rebase & lazy-shift callbacks
     try {
       setScrollMode({
         mode: SCROLL_MODE_FREE,
@@ -988,7 +1245,7 @@ Page({
               this.sameTopTicks = 0
             },
             scroll_complete_func: () => {
-              this.checkRebase(true)
+              this.checkScrollState(true)
             }
           }
         }
@@ -1018,53 +1275,73 @@ Page({
     this.bodyLineH = probeFontLineHeight(settings.textSize, fontProp, theme.bg, settings.font)
     this.noteLineH = probeFontLineHeight(noteTextSize, fontProp, theme.bg, settings.font)
 
-    if (this.initialExtrasOpen) {
-      for (let s = 0; s < prayer.sections.length; s++) {
-        const sec = prayer.sections[s]
-        if (Array.isArray(sec.amidahExtras) && sec.amidahExtras.length > 0) {
-          this.extrasOpenMap[sec.id] = true
+    // 6. Prepare header & footer items (mounted only at start / end of prayer)
+    this.buildHeaderAndFooter()
+
+    // 7. Resolve initial section & offset
+    let startSecIdx = 0
+    let startOffsetInSec = null
+    let rawBufYOverride = null
+
+    let foundById = false
+    if (this.targetSectionId) {
+      for (let i = 0; i < this.sections.length; i++) {
+        if (this.sections[i].id === this.targetSectionId) {
+          startSecIdx = i
+          foundById = true
           break
         }
       }
     }
-
-    // 6. Build full virtual layout
-    this.buildLayoutItems()
-
-    // 7. Compute initial jump position
-    let jumpY = 0
-    if (this.legacyChapterId) {
-      let chapterOffset = null
-      for (let i = 0; i < this.renderedSections.length; i++) {
-        if (this.renderedSections[i].sourceChapter === this.legacyChapterId) {
-          chapterOffset = this.renderedSections[i].offsetY
-          break
+    if (!foundById) {
+      if (this.legacyChapterId) {
+        for (let i = 0; i < this.sections.length; i++) {
+          if (this.sections[i].sourceChapter === this.legacyChapterId) {
+            startSecIdx = i
+            break
+          }
         }
+      } else if (this.jumpToLast) {
+        startSecIdx = this.sections.length - 1
+      } else if (typeof this.explicitSection === 'number') {
+        let matched = -1
+        for (let i = 0; i < this.sections.length; i++) {
+          if (this.sections[i].index === this.explicitSection) {
+            matched = i
+            break
+          }
+        }
+        startSecIdx =
+          matched >= 0
+            ? matched
+            : Math.max(0, Math.min(this.sections.length - 1, this.explicitSection))
+      } else if (this.prayerId === 'birkat_hamazon') {
+        let hazanIdx = -1
+        for (let i = 0; i < this.sections.length; i++) {
+          if (this.sections[i].id === 'hazan') {
+            hazanIdx = i
+            break
+          }
+        }
+        startSecIdx =
+          hazanIdx >= 0 ? hazanIdx : Math.min(1, this.sections.length - 1)
       }
-      if (typeof chapterOffset === 'number') {
-        jumpY = Math.max(0, chapterOffset - 42) + (this.initialScrollY || 0)
-      } else if (typeof this.initialScrollY === 'number' && this.initialScrollY > 0) {
-        jumpY = this.initialScrollY
-      }
-    } else if (typeof this.initialScrollY === 'number' && this.initialScrollY > 0) {
-      jumpY = this.initialScrollY
-    } else if (this.jumpToLast && this.renderedSections.length > 0) {
-      const lastSec = this.renderedSections[this.renderedSections.length - 1]
-      jumpY = Math.max(0, lastSec.offsetY - 42)
-    } else if (
-      this.targetSection > 0 &&
-      typeof this.sectionOffsets[this.targetSection] === 'number'
-    ) {
-      jumpY = Math.max(0, this.sectionOffsets[this.targetSection] - 42)
     }
-    jumpY = Math.max(0, Math.min(this.maxGlobalScrollY, jumpY))
 
-    // 8. Mount initial sliding window & jump
-    this.renderWindow(jumpY, true)
+    if (this.initialSectionOffsetY !== null) {
+      startOffsetInSec = this.initialSectionOffsetY
+    } else if (this.legacyChapterId && this.initialScrollY !== null) {
+      startOffsetInSec = this.initialScrollY
+    } else if (!this.targetSectionId && this.initialScrollY !== null) {
+      rawBufYOverride = this.initialScrollY
+    }
 
-    // 9. Periodic rebase guard & automatic bookmark saver
+    // 8. Load ONLY [prev, current, next] (+ runway guard) and mount sliding window
+    this.rebuildBuffer(startSecIdx, startOffsetInSec, true, startSecIdx, rawBufYOverride)
+
+    // 9. Periodic scroll guard & automatic bookmark saver
     this.rebaseInterval = setInterval(() => {
-      this.checkRebase(false)
+      this.checkScrollState(false)
     }, 250)
 
     this.saveInterval = setInterval(() => {
